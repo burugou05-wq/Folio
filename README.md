@@ -14,8 +14,9 @@ macOS 26 向けの軽量なイラスト管理アプリです。Swift / SwiftUI �
 - **Google Drive 同期**: ユーザーのマイドライブ上の `Folio` フォルダを使った双方向同期に対応しています（Android / Windows と共通仕様）。
 - **自動アップデート**: GitHub Releases を参照し、起動時の自動確認およびメニュー・ツールバーからの手動確認とアプリ更新に対応しています。
 
-## クロスプラットフォーム仕様書
+## クロスプラットフォーム対応・仕様書
 
+- **Android 版**: [burugou05-wq/Folio-Android](https://github.com/burugou05-wq/Folio-Android)（Google Drive 経由で macOS 版と双方向同期可能）
 - [Google Drive 同期仕様書](docs/google-drive-sync-spec.md)
 - [Android アプリ仕様書](docs/android-app-spec.md)
 

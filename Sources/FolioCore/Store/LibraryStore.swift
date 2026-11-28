@@ -134,6 +134,8 @@ public final class LibraryStore {
     public func signOutFromGoogleDrive() {
         autoSyncTask?.cancel()
         authService.signOut()
+        syncState = SyncState()
+        try? storage.saveSyncState(syncState)
         syncStatus = .idle
     }
 

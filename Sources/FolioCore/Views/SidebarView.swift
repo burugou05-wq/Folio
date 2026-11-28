@@ -83,6 +83,33 @@ public struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                Divider()
+                Button {
+                    store.presentSyncSettings()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: store.authService.isSignedIn ? "checkmark.icloud" : "externaldrive.badge.icloud")
+                            .foregroundStyle(store.authService.isSignedIn ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Google Drive 同期")
+                                .font(.caption.weight(.medium))
+                            Text(store.authService.signedInEmail ?? (store.authService.isSignedIn ? "連携中" : "未連携・クリックで設定"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .background(.bar)
+        }
     }
 
     private func sidebarRow(title: String, systemImage: String, count: Int) -> some View {

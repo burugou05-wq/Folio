@@ -72,8 +72,22 @@ public final class GoogleAuthService {
     }
 
     public func signOut() {
+        let tokenToRevoke = tokens?.refreshToken ?? tokens?.accessToken
         tokens = nil
         storage.clearAuthTokens()
+
+        if let tokenToRevoke, !tokenToRevoke.isEmpty {
+            let session = self.session
+            let revokeBody = Self.formURLEncoded([("token", tokenToRevoke)]).data(using: .utf8)
+            Task.detached(priority: .utility) {
+                var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/revoke")!)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 10
+                request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                request.httpBody = revokeBody
+                _ = try? await session.data(for: request)
+            }
+        }
     }
 
     public func signIn() async throws {

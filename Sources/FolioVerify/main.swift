@@ -469,7 +469,15 @@ struct FolioVerifyMain {
         let deletedBOnSecond = await MainActor.run { secondStore.artwork(withID: androidArtID) }
         try check(deletedBOnSecond == nil, "Expected Artwork B deleted on second device via tombstone")
 
-        print("[PASS] Google Drive two-way sync, page downloads, edits, and tombstones")
+        // Sign-out clears syncState cleanly for safe account switching
+        await MainActor.run {
+            macStore.signOutFromGoogleDrive()
+        }
+        let macSyncCountAfterSignOut = await MainActor.run { macStore.syncState.syncedArtworks.count }
+        let macRootAfterSignOut = await MainActor.run { macStore.syncState.rootFolderId }
+        try check(macSyncCountAfterSignOut == 0 && macRootAfterSignOut == nil, "Expected signOutFromGoogleDrive to reset syncState")
+
+        print("[PASS] Google Drive two-way sync, page downloads, edits, tombstones, and sign-out")
         print("All FolioVerify checks passed.")
     }
 
