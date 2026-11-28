@@ -300,13 +300,19 @@ public final class AppUpdater {
         }
 
         let pid = ProcessInfo.processInfo.processIdentifier
+        let srcQ = shellQuote(sourceAppURL.path)
+        let dstQ = shellQuote(destinationAppURL.path)
+        let mntQ = shellQuote(mountPoint)
+        let dmgQ = shellQuote(dmgURL.path)
         let script = """
         #!/bin/sh
         while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        /usr/bin/ditto "\(sourceAppURL.path)" "\(destinationAppURL.path)"
-        /usr/bin/hdiutil detach "\(mountPoint)" -quiet || /usr/bin/hdiutil detach "\(mountPoint)" -force >/dev/null 2>&1 || true
-        /bin/rm -f "\(dmgURL.path)"
-        /usr/bin/open -n "\(destinationAppURL.path)"
+        /bin/rm -rf \(dstQ)
+        /usr/bin/ditto \(srcQ) \(dstQ)
+        /usr/bin/hdiutil detach \(mntQ) -quiet || /usr/bin/hdiutil detach \(mntQ) -force >/dev/null 2>&1 || true
+        /bin/rm -f \(dmgQ)
+        /usr/bin/open -n \(dstQ)
+        /bin/rm -f "$0"
         """
 
         let scriptURL = FileManager.default.temporaryDirectory
@@ -317,6 +323,10 @@ public final class AppUpdater {
         runner.executableURL = URL(fileURLWithPath: "/bin/sh")
         runner.arguments = [scriptURL.path]
         try runner.run()
+    }
+
+    private static func shellQuote(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func detachVolume(mountPoint: String) {

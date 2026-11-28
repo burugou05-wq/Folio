@@ -7,6 +7,7 @@ public struct MainContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isFullScreenPresentation: Bool = false
     @State private var previousColumnVisibility: NavigationSplitViewVisibility = .all
+    @State private var viewerSession = ViewerSessionState()
 
     public init(store: LibraryStore, updater: AppUpdater) {
         self.store = store
@@ -19,6 +20,7 @@ public struct MainContentView: View {
                 ArtworkDetailView(
                     store: store,
                     artwork: artwork,
+                    session: viewerSession,
                     isFullScreenPresentation: $isFullScreenPresentation
                 )
             } else {
@@ -31,6 +33,7 @@ public struct MainContentView: View {
                             ArtworkDetailView(
                                 store: store,
                                 artwork: artwork,
+                                session: viewerSession,
                                 isFullScreenPresentation: $isFullScreenPresentation
                             )
                         } else {
@@ -52,6 +55,12 @@ public struct MainContentView: View {
                 }
             }
         }
+        .onChange(of: store.selectedArtworkID) { _, newID in
+            if newID == nil && isFullScreenPresentation {
+                isFullScreenPresentation = false
+            }
+            viewerSession.resetForNewArtwork()
+        }
         .onChange(of: isFullScreenPresentation) { _, isFull in
             if isFull {
                 previousColumnVisibility = columnVisibility
@@ -60,10 +69,25 @@ public struct MainContentView: View {
                 columnVisibility = previousColumnVisibility
             }
         }
-        .sheet(isPresented: $store.isImportSheetPresented) {
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
+            if isFullScreenPresentation {
+                isFullScreenPresentation = false
+            }
+        }
+        .sheet(
+            isPresented: $store.isImportSheetPresented,
+            onDismiss: {
+                store.clearPendingImport()
+            }
+        ) {
             ImportArtworkSheet(store: store)
         }
-        .sheet(isPresented: $store.isXLinkSheetPresented) {
+        .sheet(
+            isPresented: $store.isXLinkSheetPresented,
+            onDismiss: {
+                store.presentQueuedImportIfNeeded()
+            }
+        ) {
             XLinkImportSheet(store: store)
         }
         .sheet(isPresented: $updater.isUpdateSheetPresented) {

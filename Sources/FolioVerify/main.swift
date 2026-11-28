@@ -261,6 +261,9 @@ struct FolioVerifyMain {
         try check(parsedRelease?.version == "1.0.2", "Expected parsed release version 1.0.2")
         try check(parsedRelease?.dmgFileName == "Folio-v1.0.2-macOS-x86_64.dmg", "Expected parsed DMG filename")
 
+        let extractedMessy = XMediaDownloader.extractURLs(from: "お気に入り作品 https://x.com/artist_test/status/123456789012345 ぜひ見て")
+        try check(extractedMessy.count == 1 && XMediaDownloader.classify(extractedMessy[0]) != nil, "Expected NSDataDetector URL extraction from mixed text")
+
         print("[PASS] Characters backward compatibility and AppUpdater")
         print("All FolioVerify checks passed.")
     }

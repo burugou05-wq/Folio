@@ -45,6 +45,19 @@ public struct XMediaDownloader: Sendable {
     // MARK: - URL Parsing & Normalization
 
     public static func extractURLs(from text: String) -> [URL] {
+        var detected: [URL] = []
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            detector.enumerateMatches(in: text, options: [], range: nsRange) { match, _, _ in
+                if let url = match?.url {
+                    detected.append(url)
+                }
+            }
+        }
+        if !detected.isEmpty {
+            return detected
+        }
+
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
         return text
             .components(separatedBy: separators)

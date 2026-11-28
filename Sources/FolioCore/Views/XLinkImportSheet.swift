@@ -9,6 +9,7 @@ public struct XLinkImportSheet: View {
     @State private var quickAddWithoutEditing = false
     @State private var isDownloading = false
     @State private var errorMessage: String?
+    @State private var activeTask: Task<Void, Never>?
 
     private let downloader = XMediaDownloader()
 
@@ -95,10 +96,12 @@ public struct XLinkImportSheet: View {
 
             HStack {
                 Button("キャンセル") {
+                    activeTask?.cancel()
+                    activeTask = nil
+                    isDownloading = false
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                .disabled(isDownloading)
 
                 Spacer()
 
@@ -136,11 +139,17 @@ public struct XLinkImportSheet: View {
         errorMessage = nil
         isDownloading = true
 
-        Task {
+        activeTask?.cancel()
+        activeTask = Task {
             do {
                 let result = try await downloader.download(fromInput: query)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: result.stagingDirectory)
+                    return
+                }
                 await MainActor.run {
                     isDownloading = false
+                    activeTask = nil
                     if quickAddWithoutEditing {
                         do {
                             let links = result.sourceLink.map { [$0] } ?? []
@@ -162,13 +171,19 @@ public struct XLinkImportSheet: View {
                             errorMessage = "作品の保存に失敗しました: \(error.localizedDescription)"
                         }
                     } else {
+                        store.queueImportAfterXLinkDismiss(from: result)
                         dismiss()
-                        store.presentImport(from: result)
                     }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    isDownloading = false
+                    activeTask = nil
                 }
             } catch {
                 await MainActor.run {
                     isDownloading = false
+                    activeTask = nil
                     errorMessage = error.localizedDescription
                 }
             }

@@ -1,17 +1,40 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+
+@MainActor
+@Observable
+public final class ViewerSessionState {
+    public var layoutMode: ViewerLayoutMode = .verticalScroll
+    public var currentPageIndex: Int = 0
+    public var zoomScale: CGFloat = 1.0
+    public var isInspectorVisible: Bool = true
+    public var scrollRequestNonce: Int = 0
+    public var scrollTargetIndex: Int?
+
+    public init() {}
+
+    public func resetForNewArtwork() {
+        currentPageIndex = 0
+        zoomScale = 1.0
+        scrollTargetIndex = nil
+    }
+
+    public func jumpToPage(_ index: Int) {
+        currentPageIndex = index
+        scrollTargetIndex = index
+        scrollRequestNonce &+= 1
+    }
+}
 
 public struct ArtworkDetailView: View {
     @Bindable var store: LibraryStore
     let artwork: Artwork
+    @Bindable var session: ViewerSessionState
     @Binding var isFullScreenPresentation: Bool
 
-    @State private var layoutMode: ViewerLayoutMode = .verticalScroll
-    @State private var currentPageIndex: Int = 0
-    @State private var zoomScale: CGFloat = 1.0
     @State private var gestureMagnification: CGFloat = 1.0
-    @State private var isInspectorVisible: Bool = true
     @State private var isHUDHovered: Bool = false
     @State private var isDropTargeted: Bool = false
 
@@ -22,19 +45,21 @@ public struct ArtworkDetailView: View {
     public init(
         store: LibraryStore,
         artwork: Artwork,
+        session: ViewerSessionState,
         isFullScreenPresentation: Binding<Bool>
     ) {
         self.store = store
         self.artwork = artwork
+        self.session = session
         self._isFullScreenPresentation = isFullScreenPresentation
     }
 
     private var effectiveZoom: CGFloat {
-        min(max(zoomScale * gestureMagnification, 0.5), 4.0)
+        min(max(session.zoomScale * gestureMagnification, 0.5), 4.0)
     }
 
     private var showTwoPane: Bool {
-        !isFullScreenPresentation && isInspectorVisible
+        !isFullScreenPresentation && session.isInspectorVisible
     }
 
     public var body: some View {
@@ -50,13 +75,9 @@ public struct ArtworkDetailView: View {
             }
         }
         .background(isFullScreenPresentation ? Color.black : Color(nsColor: .windowBackgroundColor))
-        .onChange(of: artwork.id) { _, _ in
-            currentPageIndex = 0
-            zoomScale = 1.0
-        }
         .onChange(of: artwork.pages.count) { _, newCount in
-            if currentPageIndex >= newCount {
-                currentPageIndex = max(0, newCount - 1)
+            if session.currentPageIndex >= newCount {
+                session.currentPageIndex = max(0, newCount - 1)
             }
         }
         .onKeyPress(.escape) {
@@ -67,15 +88,15 @@ public struct ArtworkDetailView: View {
             return .ignored
         }
         .onKeyPress(.leftArrow) {
-            if layoutMode == .singlePage && currentPageIndex > 0 {
-                currentPageIndex -= 1
+            if session.layoutMode == .singlePage && session.currentPageIndex > 0 {
+                session.currentPageIndex -= 1
                 return .handled
             }
             return .ignored
         }
         .onKeyPress(.rightArrow) {
-            if layoutMode == .singlePage && currentPageIndex < artwork.pages.count - 1 {
-                currentPageIndex += 1
+            if session.layoutMode == .singlePage && session.currentPageIndex < artwork.pages.count - 1 {
+                session.currentPageIndex += 1
                 return .handled
             }
             return .ignored
@@ -107,18 +128,19 @@ public struct ArtworkDetailView: View {
                         if artwork.pages.isEmpty {
                             ContentUnavailableView("画像がありません", systemImage: "photo")
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if layoutMode == .verticalScroll {
+                        } else if session.layoutMode == .verticalScroll {
                             verticalScrollCanvas(viewportSize: proxy.size)
                         } else {
                             singlePageCanvas(viewportSize: proxy.size)
                         }
                     }
-                    .onChange(of: currentPageIndex) { _, newIndex in
-                        if layoutMode == .verticalScroll,
-                           newIndex >= 0,
-                           newIndex < artwork.pages.count {
+                    .onChange(of: session.scrollRequestNonce) { _, _ in
+                        if session.layoutMode == .verticalScroll,
+                           let idx = session.scrollTargetIndex,
+                           idx >= 0,
+                           idx < artwork.pages.count {
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                scrollProxy.scrollTo(artwork.pages[newIndex].id, anchor: .top)
+                                scrollProxy.scrollTo(artwork.pages[idx].id, anchor: .top)
                             }
                         }
                     }
@@ -130,7 +152,7 @@ public struct ArtworkDetailView: View {
                         gestureMagnification = value.magnification
                     }
                     .onEnded { value in
-                        zoomScale = min(max(zoomScale * value.magnification, 0.5), 4.0)
+                        session.zoomScale = min(max(session.zoomScale * value.magnification, 0.5), 4.0)
                         gestureMagnification = 1.0
                     }
             )
@@ -185,7 +207,7 @@ public struct ArtworkDetailView: View {
                             pixelWidth: page.pixelWidth,
                             pixelHeight: page.pixelHeight
                         )
-                        .frame(width: min(targetWidth, fittedWidth(for: page, maxWidth: targetWidth, maxHeight: viewportSize.height * 1.6 * effectiveZoom)))
+                        .frame(width: verticalPageWidth(for: page, targetWidth: targetWidth))
                         .clipShape(RoundedRectangle(cornerRadius: isFullScreenPresentation ? 4 : 8))
                         .shadow(color: .black.opacity(isFullScreenPresentation ? 0.35 : 0.10), radius: 8, y: 2)
 
@@ -198,9 +220,9 @@ public struct ArtworkDetailView: View {
                     }
                     .id(page.id)
                     .onAppear {
-                        // Keep page indicator loosely synchronized while scrolling
+                        // Passive indicator sync while scrolling (does not trigger scrollTo)
                         if effectiveZoom <= 1.05 {
-                            currentPageIndex = index
+                            session.currentPageIndex = index
                         }
                     }
                 }
@@ -213,7 +235,7 @@ public struct ArtworkDetailView: View {
     }
 
     private func singlePageCanvas(viewportSize: CGSize) -> some View {
-        let safeIndex = min(max(0, currentPageIndex), max(0, artwork.pages.count - 1))
+        let safeIndex = min(max(0, session.currentPageIndex), max(0, artwork.pages.count - 1))
         let page = artwork.pages[safeIndex]
         let maxW = max(240, viewportSize.width - 48) * effectiveZoom
         let maxH = max(240, viewportSize.height - 96) * effectiveZoom
@@ -285,7 +307,7 @@ public struct ArtworkDetailView: View {
                 }
 
                 // Layout Switch
-                Picker("表示形式", selection: $layoutMode) {
+                Picker("表示形式", selection: $session.layoutMode) {
                     Image(systemName: "arrow.up.arrow.down.square")
                         .tag(ViewerLayoutMode.verticalScroll)
                         .help("連続スクロール表示")
@@ -301,34 +323,34 @@ public struct ArtworkDetailView: View {
                 if artwork.pages.count > 1 {
                     HStack(spacing: 4) {
                         Button {
-                            currentPageIndex = max(0, currentPageIndex - 1)
+                            session.jumpToPage(max(0, session.currentPageIndex - 1))
                         } label: {
                             Image(systemName: "chevron.up")
                         }
                         .buttonStyle(.glass)
                         .controlSize(.small)
-                        .disabled(currentPageIndex <= 0)
+                        .disabled(session.currentPageIndex <= 0)
 
-                        Text("\(currentPageIndex + 1) / \(artwork.pages.count)")
+                        Text("\(session.currentPageIndex + 1) / \(artwork.pages.count)")
                             .font(.caption.weight(.medium))
                             .monospacedDigit()
                             .frame(minWidth: 44)
 
                         Button {
-                            currentPageIndex = min(artwork.pages.count - 1, currentPageIndex + 1)
+                            session.jumpToPage(min(artwork.pages.count - 1, session.currentPageIndex + 1))
                         } label: {
                             Image(systemName: "chevron.down")
                         }
                         .buttonStyle(.glass)
                         .controlSize(.small)
-                        .disabled(currentPageIndex >= artwork.pages.count - 1)
+                        .disabled(session.currentPageIndex >= artwork.pages.count - 1)
                     }
                 }
 
                 // Zoom Controls
                 HStack(spacing: 4) {
                     Button {
-                        zoomScale = max(0.5, zoomScale - 0.25)
+                        session.zoomScale = max(0.5, session.zoomScale - 0.25)
                     } label: {
                         Image(systemName: "minus.magnifyingglass")
                     }
@@ -336,7 +358,7 @@ public struct ArtworkDetailView: View {
                     .controlSize(.small)
 
                     Button {
-                        zoomScale = 1.0
+                        session.zoomScale = 1.0
                     } label: {
                         Text("\(Int((effectiveZoom * 100).rounded()))%")
                             .font(.caption)
@@ -347,7 +369,7 @@ public struct ArtworkDetailView: View {
                     .controlSize(.small)
 
                     Button {
-                        zoomScale = min(4.0, zoomScale + 0.25)
+                        session.zoomScale = min(4.0, session.zoomScale + 0.25)
                     } label: {
                         Image(systemName: "plus.magnifyingglass")
                     }
@@ -359,14 +381,14 @@ public struct ArtworkDetailView: View {
                 if !isFullScreenPresentation {
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
-                            isInspectorVisible.toggle()
+                            session.isInspectorVisible.toggle()
                         }
                     } label: {
                         Image(systemName: "sidebar.right")
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
-                    .help(isInspectorVisible ? "情報ペインを隠す" : "情報ペインを表示")
+                    .help(session.isInspectorVisible ? "情報ペインを隠す" : "情報ペインを表示")
                 }
 
                 Button {
@@ -452,8 +474,7 @@ public struct ArtworkDetailView: View {
 
                 if artwork.workKind == .derivative, !artwork.sourceSeries.isEmpty {
                     Button {
-                        store.selectedFilter = .series(artwork.sourceSeries)
-                        store.selectedArtworkID = nil
+                        store.navigateToFilter(.series(artwork.sourceSeries))
                     } label: {
                         Label(artwork.sourceSeries, systemImage: "books.vertical")
                             .font(.caption)
@@ -484,8 +505,7 @@ public struct ArtworkDetailView: View {
                     Spacer()
                     if !artwork.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button("作者で絞り込む") {
-                            store.selectedFilter = .artist(artwork.artist)
-                            store.selectedArtworkID = nil
+                            store.navigateToFilter(.artist(artwork.artist))
                         }
                         .font(.caption2)
                         .buttonStyle(.plain)
@@ -518,8 +538,7 @@ public struct ArtworkDetailView: View {
                         Spacer()
                         if !artwork.sourceSeries.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button("元作品で絞り込む") {
-                                store.selectedFilter = .series(artwork.sourceSeries)
-                                store.selectedArtworkID = nil
+                                store.navigateToFilter(.series(artwork.sourceSeries))
                             }
                             .font(.caption2)
                             .buttonStyle(.plain)
@@ -560,8 +579,7 @@ public struct ArtworkDetailView: View {
             onAdd: { store.addCharacter($0, to: artwork.id) },
             onRemove: { store.removeCharacter($0, from: artwork.id) },
             onSelect: { character in
-                store.selectedFilter = .character(character)
-                store.selectedArtworkID = nil
+                store.navigateToFilter(.character(character))
             }
         )
     }
@@ -575,8 +593,7 @@ public struct ArtworkDetailView: View {
             onAdd: { store.addTag($0, to: artwork.id) },
             onRemove: { store.removeTag($0, from: artwork.id) },
             onSelect: { tag in
-                store.selectedFilter = .tag(tag)
-                store.selectedArtworkID = nil
+                store.navigateToFilter(.tag(tag))
             }
         )
     }
@@ -700,7 +717,7 @@ public struct ArtworkDetailView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
                                 Text("\(index + 1)ページ目")
-                                    .font(.caption.weight(index == currentPageIndex ? .semibold : .regular))
+                                    .font(.caption.weight(index == session.currentPageIndex ? .semibold : .regular))
                                 if index == 0 {
                                     Text("表紙")
                                         .font(.caption2)
@@ -753,11 +770,11 @@ public struct ArtworkDetailView: View {
                     .padding(6)
                     .background(
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(index == currentPageIndex ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.06))
+                            .fill(index == session.currentPageIndex ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.06))
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        currentPageIndex = index
+                        session.jumpToPage(index)
                     }
                 }
             }
@@ -888,10 +905,10 @@ public struct ArtworkDetailView: View {
         }
     }
 
-    private func fittedWidth(for page: ArtworkPage, maxWidth: CGFloat, maxHeight: CGFloat) -> CGFloat {
-        guard page.pixelWidth > 0, page.pixelHeight > 0 else { return maxWidth }
-        let ratio = CGFloat(page.pixelWidth) / CGFloat(page.pixelHeight)
-        return min(maxWidth, maxHeight * ratio)
+    private func verticalPageWidth(for page: ArtworkPage, targetWidth: CGFloat) -> CGFloat {
+        guard page.pixelWidth > 0, page.pixelHeight > 0 else { return targetWidth }
+        let naturalScaled = max(CGFloat(page.pixelWidth) * effectiveZoom, 760 * effectiveZoom)
+        return min(targetWidth, naturalScaled)
     }
 
     private func fittedSize(for page: ArtworkPage, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {

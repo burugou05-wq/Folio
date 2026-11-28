@@ -22,6 +22,7 @@ public final class LibraryStore {
     public var pendingStagingDirectory: URL?
     public var isImportSheetPresented: Bool = false
     public var isXLinkSheetPresented: Bool = false
+    private var hasQueuedImportAfterXLinkDismiss: Bool = false
     public var isIndexingInBackground: Bool = false
     public var lastErrorMessage: String?
 
@@ -419,7 +420,7 @@ public final class LibraryStore {
         isXLinkSheetPresented = true
     }
 
-    public func presentImport(from downloadResult: XDownloadResult) {
+    public func queueImportAfterXLinkDismiss(from downloadResult: XDownloadResult) {
         clearPendingImport()
         pendingImportURLs = downloadResult.imageURLs
         pendingImportTitle = downloadResult.suggestedTitle
@@ -428,10 +429,23 @@ public final class LibraryStore {
         pendingImportSourceLabel = downloadResult.sourceLink?.label ?? ""
         pendingImportNote = downloadResult.note
         pendingStagingDirectory = downloadResult.stagingDirectory
+        hasQueuedImportAfterXLinkDismiss = true
+    }
+
+    public func presentQueuedImportIfNeeded() {
+        guard hasQueuedImportAfterXLinkDismiss, !pendingImportURLs.isEmpty else { return }
+        hasQueuedImportAfterXLinkDismiss = false
         isImportSheetPresented = true
     }
 
+    public func navigateToFilter(_ filter: SidebarFilter) {
+        clearSimilaritySearch()
+        selectedArtworkID = nil
+        selectedFilter = filter
+    }
+
     public func clearPendingImport() {
+        hasQueuedImportAfterXLinkDismiss = false
         if let dir = pendingStagingDirectory {
             try? FileManager.default.removeItem(at: dir)
         }
