@@ -2,6 +2,14 @@ import AppKit
 import Foundation
 import Observation
 
+public struct NavigationSnapshot: Equatable, Sendable {
+    public var selectedFilter: SidebarFilter
+    public var selectedArtworkID: UUID?
+    public var similarityAnchorID: UUID?
+    public var searchText: String
+    public var searchMode: SearchMode
+}
+
 @MainActor
 @Observable
 public final class LibraryStore {
@@ -12,6 +20,12 @@ public final class LibraryStore {
     public var sortOrder: SortOrder = .newest
     public var selectedArtworkID: UUID?
     public var similarityAnchorID: UUID?
+
+    private var backStack: [NavigationSnapshot] = []
+    private var forwardStack: [NavigationSnapshot] = []
+
+    public var canGoBack: Bool { !backStack.isEmpty }
+    public var canGoForward: Bool { !forwardStack.isEmpty }
 
     public var pendingImportURLs: [URL] = []
     public var pendingImportTitle: String = ""
@@ -392,6 +406,8 @@ public final class LibraryStore {
         if similarityAnchorID == artworkID {
             similarityAnchorID = nil
         }
+        backStack.removeAll { $0.selectedArtworkID == artworkID || $0.similarityAnchorID == artworkID }
+        forwardStack.removeAll { $0.selectedArtworkID == artworkID || $0.similarityAnchorID == artworkID }
         save()
     }
 
@@ -438,10 +454,87 @@ public final class LibraryStore {
         isImportSheetPresented = true
     }
 
+    public func openArtwork(_ artworkID: UUID) {
+        performNavigation {
+            selectedArtworkID = artworkID
+        }
+    }
+
+    public func closeArtwork() {
+        guard selectedArtworkID != nil else { return }
+        performNavigation {
+            selectedArtworkID = nil
+        }
+    }
+
     public func navigateToFilter(_ filter: SidebarFilter) {
-        clearSimilaritySearch()
-        selectedArtworkID = nil
-        selectedFilter = filter
+        performNavigation {
+            similarityAnchorID = nil
+            selectedArtworkID = nil
+            selectedFilter = filter
+        }
+    }
+
+    public func goBack() {
+        while let previous = backStack.popLast() {
+            guard isSnapshotValid(previous) else { continue }
+            forwardStack.append(currentSnapshot)
+            applySnapshot(previous)
+            return
+        }
+    }
+
+    public func goForward() {
+        while let next = forwardStack.popLast() {
+            guard isSnapshotValid(next) else { continue }
+            backStack.append(currentSnapshot)
+            applySnapshot(next)
+            return
+        }
+    }
+
+    private var currentSnapshot: NavigationSnapshot {
+        NavigationSnapshot(
+            selectedFilter: selectedFilter,
+            selectedArtworkID: selectedArtworkID,
+            similarityAnchorID: similarityAnchorID,
+            searchText: searchText,
+            searchMode: searchMode
+        )
+    }
+
+    private func performNavigation(_ mutate: () -> Void) {
+        let before = currentSnapshot
+        mutate()
+        let after = currentSnapshot
+        guard before != after else { return }
+        if backStack.last != before {
+            backStack.append(before)
+            if backStack.count > 50 {
+                backStack.removeFirst(backStack.count - 50)
+            }
+        }
+        forwardStack.removeAll()
+    }
+
+    private func applySnapshot(_ snapshot: NavigationSnapshot) {
+        selectedFilter = snapshot.selectedFilter
+        selectedArtworkID = snapshot.selectedArtworkID
+        similarityAnchorID = snapshot.similarityAnchorID
+        searchText = snapshot.searchText
+        searchMode = snapshot.searchMode
+    }
+
+    private func isSnapshotValid(_ snapshot: NavigationSnapshot) -> Bool {
+        if let artworkID = snapshot.selectedArtworkID,
+           !artworks.contains(where: { $0.id == artworkID }) {
+            return false
+        }
+        if let anchorID = snapshot.similarityAnchorID,
+           !artworks.contains(where: { $0.id == anchorID }) {
+            return false
+        }
+        return true
     }
 
     public func clearPendingImport() {
@@ -497,12 +590,17 @@ public final class LibraryStore {
     // MARK: - Background Visual Indexing
 
     public func findSimilarArtworks(to artworkID: UUID) {
-        similarityAnchorID = artworkID
-        selectedArtworkID = nil
+        performNavigation {
+            similarityAnchorID = artworkID
+            selectedArtworkID = nil
+        }
     }
 
     public func clearSimilaritySearch() {
-        similarityAnchorID = nil
+        guard similarityAnchorID != nil else { return }
+        performNavigation {
+            similarityAnchorID = nil
+        }
     }
 
     public func reindexAllArtworks() {

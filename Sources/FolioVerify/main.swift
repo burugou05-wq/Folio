@@ -264,7 +264,55 @@ struct FolioVerifyMain {
         let extractedMessy = XMediaDownloader.extractURLs(from: "お気に入り作品 https://x.com/artist_test/status/123456789012345 ぜひ見て")
         try check(extractedMessy.count == 1 && XMediaDownloader.classify(extractedMessy[0]) != nil, "Expected NSDataDetector URL extraction from mixed text")
 
-        print("[PASS] Characters backward compatibility and AppUpdater")
+        // 6. Back / Forward navigation history
+        try await MainActor.run {
+            let navStorage = LibraryStorage(rootURL: root.appendingPathComponent("NavStore", isDirectory: true))
+            let navStore = LibraryStore(storage: navStorage)
+            let a1 = try navStore.createArtwork(
+                imageURLs: [img1],
+                title: "作品1",
+                artist: "作者A",
+                workKind: .original,
+                sourceSeries: "",
+                tags: ["空"],
+                sourceLinks: []
+            )
+            let a2 = try navStore.createArtwork(
+                imageURLs: [img2],
+                title: "作品2",
+                artist: "作者B",
+                workKind: .original,
+                sourceSeries: "",
+                tags: ["海"],
+                sourceLinks: []
+            )
+
+            try check(!navStore.canGoBack && !navStore.canGoForward, "Expected empty history initially")
+
+            navStore.openArtwork(a1.id)
+            try check(navStore.selectedArtworkID == a1.id && navStore.canGoBack, "Expected openArtwork to push history")
+
+            navStore.navigateToFilter(.tag("海"))
+            try check(navStore.selectedArtworkID == nil && navStore.selectedFilter == .tag("海"), "Expected tag filter navigation")
+
+            navStore.openArtwork(a2.id)
+            try check(navStore.selectedArtworkID == a2.id, "Expected second artwork opened")
+
+            navStore.goBack()
+            try check(navStore.selectedArtworkID == nil && navStore.selectedFilter == .tag("海") && navStore.canGoForward, "Expected goBack to tag filter")
+
+            navStore.goBack()
+            try check(navStore.selectedArtworkID == a1.id, "Expected goBack to first artwork")
+
+            navStore.goForward()
+            try check(navStore.selectedFilter == .tag("海"), "Expected goForward to tag filter")
+
+            navStore.deleteArtwork(artworkID: a1.id)
+            navStore.goBack()
+            try check(navStore.selectedArtworkID != a1.id, "Expected deleted artwork skipped in back history")
+        }
+
+        print("[PASS] Characters backward compatibility, AppUpdater, and Navigation history")
         print("All FolioVerify checks passed.")
     }
 

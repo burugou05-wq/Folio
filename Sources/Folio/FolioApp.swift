@@ -43,6 +43,26 @@ struct FolioApp: App {
                     store.reindexAllArtworks()
                 }
             }
+            CommandMenu("移動") {
+                Button("戻る") {
+                    store.goBack()
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+                .disabled(!store.canGoBack)
+
+                Button("進む") {
+                    store.goForward()
+                }
+                .keyboardShortcut("]", modifiers: [.command])
+                .disabled(!store.canGoForward)
+
+                Divider()
+
+                Button("一覧に戻る") {
+                    store.closeArtwork()
+                }
+                .disabled(store.selectedArtworkID == nil)
+            }
         }
     }
 }

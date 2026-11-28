@@ -247,11 +247,11 @@ private struct ArtworkGridCard: View {
             isHovered = hovering
         }
         .onTapGesture {
-            store.selectedArtworkID = artwork.id
+            store.openArtwork(artwork.id)
         }
         .contextMenu {
             Button("作品を開く") {
-                store.selectedArtworkID = artwork.id
+                store.openArtwork(artwork.id)
             }
             Button(artwork.isFavorite ? "お気に入りから外す" : "お気に入りに追加") {
                 store.toggleFavorite(artworkID: artwork.id)

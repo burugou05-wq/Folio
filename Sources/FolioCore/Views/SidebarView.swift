@@ -19,9 +19,7 @@ public struct SidebarView: View {
             get: { store.selectedFilter },
             set: { newValue in
                 if let newValue {
-                    store.clearSimilaritySearch()
-                    store.selectedArtworkID = nil
-                    store.selectedFilter = newValue
+                    store.navigateToFilter(newValue)
                 }
             }
         )

@@ -297,7 +297,7 @@ public struct ArtworkDetailView: View {
             HStack(spacing: 8) {
                 if !isFullScreenPresentation {
                     Button {
-                        store.selectedArtworkID = nil
+                        store.closeArtwork()
                     } label: {
                         Image(systemName: "chevron.left")
                         Text("一覧")

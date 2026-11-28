@@ -283,7 +283,7 @@ public struct ImportArtworkSheet: View {
                     sourceLinks: links,
                     note: note
                 )
-                store.selectedArtworkID = created.id
+                store.openArtwork(created.id)
             } else {
                 _ = try store.createIndividualArtworks(
                     imageURLs: urls,

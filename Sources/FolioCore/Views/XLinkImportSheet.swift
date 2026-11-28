@@ -164,7 +164,7 @@ public struct XLinkImportSheet: View {
                                 note: result.note
                             )
                             try? FileManager.default.removeItem(at: result.stagingDirectory)
-                            store.selectedArtworkID = created.id
+                            store.openArtwork(created.id)
                             dismiss()
                         } catch {
                             try? FileManager.default.removeItem(at: result.stagingDirectory)

@@ -140,6 +140,24 @@ public struct MainContentView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button {
+                store.goBack()
+            } label: {
+                Label("戻る", systemImage: "arrow.left")
+            }
+            .disabled(!store.canGoBack)
+            .help("前の画面に戻る (Cmd+[)")
+
+            Button {
+                store.goForward()
+            } label: {
+                Label("進む", systemImage: "arrow.right")
+            }
+            .disabled(!store.canGoForward)
+            .help("次の画面に進む (Cmd+])")
+        }
+
         ToolbarItemGroup(placement: .automatic) {
             if store.selectedArtwork == nil {
                 Picker("検索モード", selection: $store.searchMode) {
