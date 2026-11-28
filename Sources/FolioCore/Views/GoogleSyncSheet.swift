@@ -172,14 +172,14 @@ public struct GoogleSyncSheet: View {
     }
 
     private var oauthConfigSection: some View {
-        DisclosureGroup("OAuth Client ID 設定（初回のみ・Android / Windows 共通 GCP 用）", isExpanded: $isClientSetupExpanded) {
+        DisclosureGroup("高度な設定（OAuth Client ID を変更する場合）", isExpanded: $isClientSetupExpanded) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Google Cloud Console で同じプロジェクト配下に「デスクトップアプリ」用の OAuth クライアント ID を作成して入力してください（スコープ: drive.file）。")
+                Text("通常は設定不要です（組み込み済みのクライアント設定を使用します）。独自の Google Cloud プロジェクトを使いたい場合のみ変更してください。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("OAuth Client ID（必須）")
+                    Text("OAuth Client ID")
                         .font(.caption.weight(.medium))
                     TextField("xxxx.apps.googleusercontent.com", text: $clientIDInput)
                         .textFieldStyle(.roundedBorder)
@@ -189,13 +189,25 @@ public struct GoogleSyncSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Client Secret（デスクトップクライアントで発行された場合）")
+                    Text("Client Secret")
                         .font(.caption.weight(.medium))
                     SecureField("GOCSPX-...", text: $clientSecretInput)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: clientSecretInput) { _, _ in
                             applyConfigInputs()
                         }
+                }
+
+                let defaults = LibraryStorage.bundledDefaultSyncConfig()
+                if defaults.isConfigured,
+                   (clientIDInput != defaults.clientID || clientSecretInput != defaults.clientSecret) {
+                    Button("初期設定（公式クライアント）に戻す") {
+                        clientIDInput = defaults.clientID
+                        clientSecretInput = defaults.clientSecret
+                        applyConfigInputs()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 }
             }
             .padding(.top, 8)

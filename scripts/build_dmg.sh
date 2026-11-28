@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Folio"
-VERSION="1.1.0"
+VERSION="1.1.1"
 DIST_DIR="$ROOT_DIR/dist"
 APP_PATH="$DIST_DIR/${APP_NAME}.app"
 DMG_NAME="Folio-v${VERSION}-macOS-universal.dmg"

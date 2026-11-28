@@ -161,18 +161,40 @@ public struct LibraryStorage: Sendable {
         try? FileManager.default.removeItem(at: authTokensURL)
     }
 
+    public static func bundledDefaultSyncConfig() -> GoogleSyncConfig {
+        let envID = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let envSecret = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_SECRET"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !envID.isEmpty {
+            return GoogleSyncConfig(clientID: envID, clientSecret: envSecret, autoSyncEnabled: true)
+        }
+
+        let plistID = (Bundle.main.infoDictionary?["FolioGoogleClientID"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let plistSecret = (Bundle.main.infoDictionary?["FolioGoogleClientSecret"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return GoogleSyncConfig(clientID: plistID, clientSecret: plistSecret, autoSyncEnabled: true)
+    }
+
     public func loadSyncConfig() -> GoogleSyncConfig {
+        let defaults = Self.bundledDefaultSyncConfig()
         let fm = FileManager.default
         if fm.fileExists(atPath: syncConfigURL.path),
            let data = try? Data(contentsOf: syncConfigURL) {
             let decoder = FolioDateCodec.makeSyncDecoder()
             if let decoded = try? decoder.decode(GoogleSyncConfig.self, from: data) {
-                return decoded
+                if !decoded.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return decoded
+                }
+                return GoogleSyncConfig(
+                    clientID: defaults.clientID,
+                    clientSecret: defaults.clientSecret,
+                    autoSyncEnabled: decoded.autoSyncEnabled
+                )
             }
         }
-        let envClientID = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_ID"] ?? ""
-        let envClientSecret = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_SECRET"] ?? ""
-        return GoogleSyncConfig(clientID: envClientID, clientSecret: envClientSecret, autoSyncEnabled: true)
+        return defaults
     }
 
     public func saveSyncConfig(_ config: GoogleSyncConfig) throws {

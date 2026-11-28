@@ -3,3 +3,4 @@
 dist/
 *.xcodeproj
 DerivedData/
+scripts/google-oauth.env

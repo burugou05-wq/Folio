@@ -9,6 +9,16 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
 
+if [[ -f "$ROOT_DIR/scripts/google-oauth.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/scripts/google-oauth.env"
+  set +a
+fi
+
+FOLIO_GOOGLE_CLIENT_ID="${FOLIO_GOOGLE_CLIENT_ID:-}"
+FOLIO_GOOGLE_CLIENT_SECRET="${FOLIO_GOOGLE_CLIENT_SECRET:-}"
+
 cd "$ROOT_DIR"
 
 echo "==> Building release binaries for Apple Silicon (arm64) and Intel (x86_64)..."
@@ -43,7 +53,7 @@ cat > "$CONTENTS_DIR/PkgInfo" <<'EOF'
 APPL????
 EOF
 
-cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
+cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -65,9 +75,13 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.1.1</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
+    <key>FolioGoogleClientID</key>
+    <string>${FOLIO_GOOGLE_CLIENT_ID}</string>
+    <key>FolioGoogleClientSecret</key>
+    <string>${FOLIO_GOOGLE_CLIENT_SECRET}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
