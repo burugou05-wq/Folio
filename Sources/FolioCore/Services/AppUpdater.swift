@@ -62,7 +62,7 @@ public final class AppUpdater {
         if let currentVersion {
             self.currentVersion = currentVersion
         } else {
-            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
+            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.5"
         }
 
         if UserDefaults.standard.object(forKey: Self.autoCheckDefaultsKey) == nil {
@@ -178,7 +178,22 @@ public final class AppUpdater {
             }
 
             try Self.mountCopyAndRelaunch(dmgURL: tempDMGURL, destinationAppURL: currentBundleURL)
+
+            // Dismiss SwiftUI/AppKit modal sheets first so NSApplication.terminate is never blocked
+            isUpdateSheetPresented = false
+            for window in NSApplication.shared.windows {
+                if let sheet = window.attachedSheet {
+                    window.endSheet(sheet)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+
             NSApplication.shared.terminate(nil)
+
+            // Guaranteed exit fallback in case AppKit defers termination
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                Darwin.exit(0)
+            }
         } catch {
             status = .error(error.localizedDescription)
         }
@@ -309,10 +324,12 @@ public final class AppUpdater {
         while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
         /bin/rm -rf \(dstQ)
         /usr/bin/ditto \(srcQ) \(dstQ)
+        /usr/bin/xattr -dr com.apple.quarantine \(dstQ) >/dev/null 2>&1 || true
         /usr/bin/hdiutil detach \(mntQ) -quiet || /usr/bin/hdiutil detach \(mntQ) -force >/dev/null 2>&1 || true
         /bin/rm -f \(dmgQ)
         /usr/bin/open -n \(dstQ)
         /bin/rm -f "$0"
+        
         """
 
         let scriptURL = FileManager.default.temporaryDirectory
@@ -322,6 +339,9 @@ public final class AppUpdater {
         let runner = Process()
         runner.executableURL = URL(fileURLWithPath: "/bin/sh")
         runner.arguments = [scriptURL.path]
+        runner.standardInput = FileHandle.nullDevice
+        runner.standardOutput = FileHandle.nullDevice
+        runner.standardError = FileHandle.nullDevice
         try runner.run()
     }
 
