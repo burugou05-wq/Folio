@@ -1,4 +1,5 @@
 # Folio
+<img width="1250" height="744" alt="image" src="https://github.com/user-attachments/assets/24663d42-df33-4eeb-a364-ec0a0f21ce00" />
 
 macOS 26 向けの軽量なイラスト管理アプリです。Swift / SwiftUI で作成しており、Liquid Glass を取り入れたシンプルな画面構成になっています。
 
