@@ -11,18 +11,22 @@ ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
 
 cd "$ROOT_DIR"
 
-echo "==> Building release binary..."
-swift build -c release --product Folio
+echo "==> Building release binaries for Apple Silicon (arm64) and Intel (x86_64)..."
+swift build -c release --arch arm64 --product Folio
+swift build -c release --arch x86_64 --product Folio
 
-BIN_PATH="$ROOT_DIR/.build/release/Folio"
-if [[ ! -f "$BIN_PATH" ]]; then
-  BIN_PATH="$(find "$ROOT_DIR/.build" -type f -path "*/release/Folio" | head -n 1)"
-fi
+ARM64_BIN="$ROOT_DIR/.build/arm64-apple-macosx/release/Folio"
+X86_64_BIN="$ROOT_DIR/.build/x86_64-apple-macosx/release/Folio"
+UNIVERSAL_BIN="$ROOT_DIR/.build/Folio-universal"
 
-if [[ ! -f "$BIN_PATH" ]]; then
-  echo "Release binary not found" >&2
+if [[ ! -f "$ARM64_BIN" || ! -f "$X86_64_BIN" ]]; then
+  echo "Expected arm64 and x86_64 binaries not found" >&2
   exit 1
 fi
+
+echo "==> Creating Universal binary with lipo..."
+lipo -create "$ARM64_BIN" "$X86_64_BIN" -output "$UNIVERSAL_BIN"
+lipo -info "$UNIVERSAL_BIN"
 
 echo "==> Generating AppIcon.icns..."
 rm -rf "$ICONSET_DIR"
@@ -31,7 +35,7 @@ swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICONSET_DIR"
 echo "==> Assembling .app bundle at $BUNDLE_DIR..."
 rm -rf "$BUNDLE_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-cp "$BIN_PATH" "$MACOS_DIR/Folio"
+cp "$UNIVERSAL_BIN" "$MACOS_DIR/Folio"
 chmod +x "$MACOS_DIR/Folio"
 iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 
@@ -61,9 +65,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.2</string>
+    <string>1.0.3</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>

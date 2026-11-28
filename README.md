@@ -21,7 +21,7 @@ macOS 26 向けの軽量なイラスト管理アプリです。Swift / SwiftUI �
 
 ## 動作環境
 
-- macOS 26.0 以降
+- macOS 26.0 以降（Apple Silicon / Intel Mac 両対応の Universal アプリ）
 
 ## インストール
 

@@ -3,11 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Folio"
-VERSION="1.0.2"
-ARCH="$(uname -m)"
+VERSION="1.0.3"
 DIST_DIR="$ROOT_DIR/dist"
 APP_PATH="$DIST_DIR/${APP_NAME}.app"
-DMG_NAME="Folio-v${VERSION}-macOS-${ARCH}.dmg"
+DMG_NAME="Folio-v${VERSION}-macOS-universal.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 VOLUME_NAME="$APP_NAME"
 STAGING_DIR="$ROOT_DIR/.build/dmg-staging"
