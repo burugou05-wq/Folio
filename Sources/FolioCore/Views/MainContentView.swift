@@ -1,0 +1,142 @@
+import AppKit
+import SwiftUI
+
+public struct MainContentView: View {
+    @Bindable var store: LibraryStore
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var isFullScreenPresentation: Bool = false
+    @State private var previousColumnVisibility: NavigationSplitViewVisibility = .all
+
+    public init(store: LibraryStore) {
+        self.store = store
+    }
+
+    public var body: some View {
+        Group {
+            if isFullScreenPresentation, let artwork = store.selectedArtwork {
+                ArtworkDetailView(
+                    store: store,
+                    artwork: artwork,
+                    isFullScreenPresentation: $isFullScreenPresentation
+                )
+            } else {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    SidebarView(store: store)
+                        .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
+                } detail: {
+                    Group {
+                        if let artwork = store.selectedArtwork {
+                            ArtworkDetailView(
+                                store: store,
+                                artwork: artwork,
+                                isFullScreenPresentation: $isFullScreenPresentation
+                            )
+                        } else {
+                            GalleryGridView(store: store)
+                        }
+                    }
+                    .navigationTitle(navigationTitle)
+                    .navigationSubtitle(navigationSubtitle)
+                }
+                .searchable(
+                    text: $store.searchText,
+                    placement: .toolbar,
+                    prompt: store.searchMode == .ai
+                        ? "AI検索（例: 夜空、青い髪、猫、モノクロ、落ち着き）"
+                        : "タイトル・作者・元作品・タグ・URLで検索"
+                )
+                .toolbar {
+                    toolbarContent
+                }
+            }
+        }
+        .onChange(of: isFullScreenPresentation) { _, isFull in
+            if isFull {
+                previousColumnVisibility = columnVisibility
+                columnVisibility = .detailOnly
+            } else {
+                columnVisibility = previousColumnVisibility
+            }
+        }
+        .sheet(isPresented: $store.isImportSheetPresented) {
+            ImportArtworkSheet(store: store)
+        }
+        .alert(
+            "エラー",
+            isPresented: Binding(
+                get: { store.lastErrorMessage != nil },
+                set: { if !$0 { store.lastErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                store.lastErrorMessage = nil
+            }
+        } message: {
+            Text(store.lastErrorMessage ?? "")
+        }
+    }
+
+    private var navigationTitle: String {
+        if let artwork = store.selectedArtwork {
+            return artwork.displayTitle
+        }
+        switch store.selectedFilter {
+        case .all: return "すべての作品"
+        case .favorites: return "お気に入り"
+        case .original: return "オリジナル"
+        case .derivative: return "二次創作"
+        case .multiPage: return "複数ページ作品"
+        case .tag(let name): return "タグ: \(name)"
+        case .artist(let name): return "作者: \(name)"
+        case .series(let name): return "元作品: \(name)"
+        }
+    }
+
+    private var navigationSubtitle: String {
+        if let artwork = store.selectedArtwork {
+            if artwork.workKind == .derivative, !artwork.sourceSeries.isEmpty {
+                return "\(artwork.displayArtist) / \(artwork.sourceSeries)"
+            }
+            return artwork.displayArtist
+        }
+        return ""
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .automatic) {
+            if store.selectedArtwork == nil {
+                Picker("検索モード", selection: $store.searchMode) {
+                    ForEach(SearchMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 156)
+                .help("通常の文字検索と軽量AI検索を切り替えます")
+
+                Menu {
+                    Picker("並び順", selection: $store.sortOrder) {
+                        ForEach(SortOrder.allCases) { order in
+                            Text(order.title).tag(order)
+                        }
+                    }
+                    Divider()
+                    Button("AI検索インデックスを再構築") {
+                        store.reindexAllArtworks()
+                    }
+                } label: {
+                    Label("表示設定", systemImage: "arrow.up.arrow.down")
+                }
+                .help("並び替え・インデックス")
+            }
+
+            Button {
+                store.presentImportPanel()
+            } label: {
+                Label("作品を追加", systemImage: "plus")
+            }
+            .help("画像を追加 (Cmd+N)")
+        }
+    }
+}

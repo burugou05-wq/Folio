@@ -1,0 +1,507 @@
+import AppKit
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class LibraryStore {
+    public private(set) var artworks: [Artwork] = []
+    public var selectedFilter: SidebarFilter = .all
+    public var searchText: String = ""
+    public var searchMode: SearchMode = .text
+    public var sortOrder: SortOrder = .newest
+    public var selectedArtworkID: UUID?
+    public var similarityAnchorID: UUID?
+
+    public var pendingImportURLs: [URL] = []
+    public var isImportSheetPresented: Bool = false
+    public var isIndexingInBackground: Bool = false
+    public var lastErrorMessage: String?
+
+    public let storage: LibraryStorage
+    private let indexer = VisualIndexer()
+    private let searchEngine = SemanticSearchEngine()
+    private var indexingTask: Task<Void, Never>?
+
+    public init(storage: LibraryStorage = LibraryStorage()) {
+        self.storage = storage
+        load()
+    }
+
+    public func load() {
+        do {
+            artworks = try storage.loadArtworks()
+            scheduleMissingVisualAnalysis()
+        } catch {
+            lastErrorMessage = "ライブラリの読み込みに失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    public func save() {
+        do {
+            try storage.saveArtworks(artworks)
+        } catch {
+            lastErrorMessage = "ライブラリの保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Derived Collections
+
+    public var allTags: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for artwork in artworks {
+            for tag in Set(artwork.tags) where !tag.isEmpty {
+                counts[tag, default: 0] += 1
+            }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted {
+                if $0.count != $1.count { return $0.count > $1.count }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+    }
+
+    public var allArtists: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for artwork in artworks {
+            let name = artwork.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                counts[name, default: 0] += 1
+            }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted {
+                if $0.count != $1.count { return $0.count > $1.count }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+    }
+
+    public var allSeries: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for artwork in artworks where artwork.workKind == .derivative {
+            let name = artwork.sourceSeries.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                counts[name, default: 0] += 1
+            }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted {
+                if $0.count != $1.count { return $0.count > $1.count }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+    }
+
+    public var filteredResults: [ArtworkSearchResult] {
+        // If visual similarity mode is active, rank by visual similarity to anchor
+        if let anchorID = similarityAnchorID,
+           let anchor = artworks.first(where: { $0.id == anchorID }) {
+            let similar = searchEngine.findVisuallySimilar(to: anchor, in: artworks)
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return similar
+            }
+            let matchingIDs = Set(searchEngine.search(query: trimmed, in: similar.map(\.artwork), mode: searchMode).map(\.id))
+            return similar.filter { matchingIDs.contains($0.id) }
+        }
+
+        let base = artworks.filter { artwork in
+            switch selectedFilter {
+            case .all:
+                return true
+            case .favorites:
+                return artwork.isFavorite
+            case .original:
+                return artwork.workKind == .original
+            case .derivative:
+                return artwork.workKind == .derivative
+            case .multiPage:
+                return artwork.pages.count > 1
+            case .tag(let tag):
+                return artwork.tags.contains(tag)
+            case .artist(let artist):
+                return artwork.artist == artist
+            case .series(let series):
+                return artwork.workKind == .derivative && artwork.sourceSeries == series
+            }
+        }
+
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            return searchEngine.search(query: trimmedQuery, in: base, mode: searchMode)
+        }
+
+        let sorted = sortArtworks(base)
+        return sorted.map { ArtworkSearchResult(artwork: $0, score: 1.0, matchReasons: []) }
+    }
+
+    public var similarityAnchorArtwork: Artwork? {
+        guard let similarityAnchorID else { return nil }
+        return artworks.first(where: { $0.id == similarityAnchorID })
+    }
+
+    public var selectedArtwork: Artwork? {
+        guard let selectedArtworkID else { return nil }
+        return artworks.first(where: { $0.id == selectedArtworkID })
+    }
+
+    public func fileURL(for page: ArtworkPage) -> URL {
+        storage.fileURL(for: page)
+    }
+
+    // MARK: - Counts
+
+    public var favoritesCount: Int { artworks.filter(\.isFavorite).count }
+    public var originalCount: Int { artworks.filter { $0.workKind == .original }.count }
+    public var derivativeCount: Int { artworks.filter { $0.workKind == .derivative }.count }
+    public var multiPageCount: Int { artworks.filter { $0.pages.count > 1 }.count }
+
+    // MARK: - Mutations
+
+    public func artwork(withID id: UUID) -> Artwork? {
+        artworks.first(where: { $0.id == id })
+    }
+
+    @discardableResult
+    public func createArtwork(
+        imageURLs: [URL],
+        title: String,
+        artist: String,
+        workKind: WorkKind,
+        sourceSeries: String,
+        tags: [String],
+        sourceLinks: [SourceLink],
+        note: String = ""
+    ) throws -> Artwork {
+        let validURLs = imageURLs.filter { LibraryStorage.isSupportedImageURL($0) }
+        let artworkID = UUID()
+        var pages: [ArtworkPage] = []
+        for url in validURLs {
+            let page = try storage.importImageFile(from: url, artworkID: artworkID)
+            pages.append(page)
+        }
+
+        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackTitle = validURLs.first?.deletingPathExtension().lastPathComponent ?? "無題"
+
+        let now = Date()
+        let artwork = Artwork(
+            id: artworkID,
+            title: cleanedTitle.isEmpty ? fallbackTitle : cleanedTitle,
+            artist: artist.trimmingCharacters(in: .whitespacesAndNewlines),
+            workKind: workKind,
+            sourceSeries: workKind == .derivative ? sourceSeries.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            tags: normalizeTags(tags),
+            sourceLinks: sourceLinks.filter { !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+            pages: pages,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            isFavorite: false,
+            createdAt: now,
+            updatedAt: now
+        )
+
+        artworks.insert(artwork, at: 0)
+        save()
+        indexArtworkInBackground(artworkID: artwork.id)
+        return artwork
+    }
+
+    public func createIndividualArtworks(
+        imageURLs: [URL],
+        artist: String,
+        workKind: WorkKind,
+        sourceSeries: String,
+        tags: [String],
+        sourceLinks: [SourceLink]
+    ) throws -> [Artwork] {
+        var created: [Artwork] = []
+        for url in imageURLs where LibraryStorage.isSupportedImageURL(url) {
+            let title = url.deletingPathExtension().lastPathComponent
+            let item = try createArtwork(
+                imageURLs: [url],
+                title: title,
+                artist: artist,
+                workKind: workKind,
+                sourceSeries: sourceSeries,
+                tags: tags,
+                sourceLinks: sourceLinks
+            )
+            created.append(item)
+        }
+        return created
+    }
+
+    public func updateArtwork(_ updated: Artwork) {
+        guard let index = artworks.firstIndex(where: { $0.id == updated.id }) else { return }
+        var copy = updated
+        copy.tags = normalizeTags(copy.tags)
+        if copy.workKind == .original {
+            copy.sourceSeries = ""
+        }
+        copy.updatedAt = Date()
+        artworks[index] = copy
+        save()
+    }
+
+    public func toggleFavorite(artworkID: UUID) {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks[index].isFavorite.toggle()
+        artworks[index].updatedAt = Date()
+        save()
+    }
+
+    public func addTag(_ tag: String, to artworkID: UUID) {
+        let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        if !artworks[index].tags.contains(cleaned) {
+            artworks[index].tags.append(cleaned)
+            artworks[index].updatedAt = Date()
+            save()
+        }
+    }
+
+    public func removeTag(_ tag: String, from artworkID: UUID) {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks[index].tags.removeAll { $0 == tag }
+        artworks[index].updatedAt = Date()
+        save()
+    }
+
+    public func addSourceLink(_ link: SourceLink, to artworkID: UUID) {
+        let trimmed = link.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks[index].sourceLinks.append(link)
+        artworks[index].updatedAt = Date()
+        save()
+    }
+
+    public func removeSourceLink(linkID: UUID, from artworkID: UUID) {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks[index].sourceLinks.removeAll { $0.id == linkID }
+        artworks[index].updatedAt = Date()
+        save()
+    }
+
+    public func appendPages(from urls: [URL], to artworkID: UUID) throws {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        let validURLs = urls.filter { LibraryStorage.isSupportedImageURL($0) }
+        guard !validURLs.isEmpty else { return }
+
+        let wasEmpty = artworks[index].pages.isEmpty
+        for url in validURLs {
+            let page = try storage.importImageFile(from: url, artworkID: artworkID)
+            artworks[index].pages.append(page)
+        }
+        artworks[index].updatedAt = Date()
+        save()
+
+        if wasEmpty || artworks[index].visualAnalysis == nil {
+            indexArtworkInBackground(artworkID: artworkID)
+        }
+    }
+
+    public func movePage(artworkID: UUID, from sourceIndex: Int, to destinationIndex: Int) {
+        guard let artworkIndex = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        var pages = artworks[artworkIndex].pages
+        guard sourceIndex >= 0, sourceIndex < pages.count,
+              destinationIndex >= 0, destinationIndex < pages.count,
+              sourceIndex != destinationIndex else { return }
+
+        let moved = pages.remove(at: sourceIndex)
+        pages.insert(moved, at: destinationIndex)
+        artworks[artworkIndex].pages = pages
+        artworks[artworkIndex].updatedAt = Date()
+        save()
+
+        if sourceIndex == 0 || destinationIndex == 0 {
+            indexArtworkInBackground(artworkID: artworkID)
+        }
+    }
+
+    public func setCoverPage(artworkID: UUID, pageID: UUID) {
+        guard let artworkIndex = artworks.firstIndex(where: { $0.id == artworkID }),
+              let pageIndex = artworks[artworkIndex].pages.firstIndex(where: { $0.id == pageID }),
+              pageIndex != 0 else { return }
+        movePage(artworkID: artworkID, from: pageIndex, to: 0)
+    }
+
+    public func removePage(artworkID: UUID, pageID: UUID) {
+        guard let artworkIndex = artworks.firstIndex(where: { $0.id == artworkID }),
+              let pageIndex = artworks[artworkIndex].pages.firstIndex(where: { $0.id == pageID }) else { return }
+        // Keep at least 1 page unless artwork itself is deleted
+        guard artworks[artworkIndex].pages.count > 1 else { return }
+
+        let removed = artworks[artworkIndex].pages.remove(at: pageIndex)
+        storage.removePageFile(removed)
+        artworks[artworkIndex].updatedAt = Date()
+        save()
+
+        if pageIndex == 0 {
+            indexArtworkInBackground(artworkID: artworkID)
+        }
+    }
+
+    public func deleteArtwork(artworkID: UUID) {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks.remove(at: index)
+        storage.removeArtworkDirectory(artworkID: artworkID)
+        if selectedArtworkID == artworkID {
+            selectedArtworkID = nil
+        }
+        if similarityAnchorID == artworkID {
+            similarityAnchorID = nil
+        }
+        save()
+    }
+
+    // MARK: - Import Helpers
+
+    public func presentImportPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.image]
+        panel.message = "作品として追加する画像ファイルを選択してください（複数選択で1作品にまとめられます）"
+        panel.prompt = "選択"
+
+        if panel.runModal() == .OK {
+            let expanded = expandImageURLs(from: panel.urls)
+            if !expanded.isEmpty {
+                pendingImportURLs = expanded
+                isImportSheetPresented = true
+            }
+        }
+    }
+
+    public func handleDroppedURLs(_ urls: [URL]) {
+        let expanded = expandImageURLs(from: urls)
+        guard !expanded.isEmpty else { return }
+        pendingImportURLs = expanded
+        isImportSheetPresented = true
+    }
+
+    public func expandImageURLs(from urls: [URL]) -> [URL] {
+        var result: [URL] = []
+        let fm = FileManager.default
+        for url in urls {
+            if url.hasDirectoryPath {
+                if let enumerator = fm.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey, .contentTypeKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    var folderFiles: [URL] = []
+                    for case let fileURL as URL in enumerator {
+                        if LibraryStorage.isSupportedImageURL(fileURL) {
+                            folderFiles.append(fileURL)
+                        }
+                    }
+                    folderFiles.sort {
+                        $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+                    }
+                    result.append(contentsOf: folderFiles)
+                }
+            } else if LibraryStorage.isSupportedImageURL(url) {
+                result.append(url)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Background Visual Indexing
+
+    public func findSimilarArtworks(to artworkID: UUID) {
+        similarityAnchorID = artworkID
+        selectedArtworkID = nil
+    }
+
+    public func clearSimilaritySearch() {
+        similarityAnchorID = nil
+    }
+
+    public func reindexAllArtworks() {
+        let ids = artworks.map(\.id)
+        runBatchIndexing(ids: ids)
+    }
+
+    private func scheduleMissingVisualAnalysis() {
+        let missing = artworks
+            .filter { $0.visualAnalysis == nil && $0.coverPage != nil }
+            .map(\.id)
+        guard !missing.isEmpty else { return }
+        runBatchIndexing(ids: missing)
+    }
+
+    private func indexArtworkInBackground(artworkID: UUID) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let artwork = self.artworks.first(where: { $0.id == artworkID }),
+                  let cover = artwork.coverPage else { return }
+            let url = self.storage.fileURL(for: cover)
+            if let analysis = await self.indexer.analyzeImage(at: url),
+               let idx = self.artworks.firstIndex(where: { $0.id == artworkID }) {
+                self.artworks[idx].visualAnalysis = analysis
+                self.save()
+            }
+        }
+    }
+
+    private func runBatchIndexing(ids: [UUID]) {
+        indexingTask?.cancel()
+        indexingTask = Task { [weak self] in
+            guard let self else { return }
+            self.isIndexingInBackground = true
+            defer { self.isIndexingInBackground = false }
+
+            var didUpdate = false
+            for id in ids {
+                if Task.isCancelled { break }
+                guard let artwork = self.artworks.first(where: { $0.id == id }),
+                      let cover = artwork.coverPage else { continue }
+                let url = self.storage.fileURL(for: cover)
+                if let analysis = await self.indexer.analyzeImage(at: url),
+                   let idx = self.artworks.firstIndex(where: { $0.id == id }) {
+                    self.artworks[idx].visualAnalysis = analysis
+                    didUpdate = true
+                }
+            }
+            if didUpdate {
+                self.save()
+            }
+        }
+    }
+
+    // MARK: - Private Utilities
+
+    private func normalizeTags(_ tags: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in tags {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
+            seen.insert(trimmed)
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    private func sortArtworks(_ list: [Artwork]) -> [Artwork] {
+        switch sortOrder {
+        case .newest:
+            return list.sorted { $0.createdAt > $1.createdAt }
+        case .oldest:
+            return list.sorted { $0.createdAt < $1.createdAt }
+        case .titleAscending:
+            return list.sorted {
+                $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending
+            }
+        case .artistAscending:
+            return list.sorted {
+                $0.displayArtist.localizedStandardCompare($1.displayArtist) == .orderedAscending
+            }
+        }
+    }
+}

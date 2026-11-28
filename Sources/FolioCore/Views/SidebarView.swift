@@ -1,0 +1,87 @@
+import SwiftUI
+
+public struct SidebarView: View {
+    @Bindable var store: LibraryStore
+
+    public init(store: LibraryStore) {
+        self.store = store
+    }
+
+    private var selectionBinding: Binding<SidebarFilter?> {
+        Binding(
+            get: { store.selectedFilter },
+            set: { newValue in
+                if let newValue {
+                    store.clearSimilaritySearch()
+                    store.selectedArtworkID = nil
+                    store.selectedFilter = newValue
+                }
+            }
+        )
+    }
+
+    public var body: some View {
+        List(selection: selectionBinding) {
+            Section("ライブラリ") {
+                sidebarRow(title: "すべての作品", systemImage: "square.grid.2x2", count: store.artworks.count)
+                    .tag(SidebarFilter.all)
+
+                sidebarRow(title: "お気に入り", systemImage: "star", count: store.favoritesCount)
+                    .tag(SidebarFilter.favorites)
+
+                sidebarRow(title: "複数ページ作品", systemImage: "square.stack", count: store.multiPageCount)
+                    .tag(SidebarFilter.multiPage)
+            }
+
+            Section("区分") {
+                sidebarRow(title: "オリジナル", systemImage: "pencil.and.outline", count: store.originalCount)
+                    .tag(SidebarFilter.original)
+
+                sidebarRow(title: "二次創作", systemImage: "book.closed", count: store.derivativeCount)
+                    .tag(SidebarFilter.derivative)
+            }
+
+            if !store.allSeries.isEmpty {
+                Section("元作品") {
+                    ForEach(store.allSeries, id: \.name) { item in
+                        sidebarRow(title: item.name, systemImage: "books.vertical", count: item.count)
+                            .tag(SidebarFilter.series(item.name))
+                    }
+                }
+            }
+
+            if !store.allArtists.isEmpty {
+                Section("作者") {
+                    ForEach(store.allArtists, id: \.name) { item in
+                        sidebarRow(title: item.name, systemImage: "person", count: item.count)
+                            .tag(SidebarFilter.artist(item.name))
+                    }
+                }
+            }
+
+            if !store.allTags.isEmpty {
+                Section("タグ") {
+                    ForEach(store.allTags, id: \.name) { item in
+                        sidebarRow(title: item.name, systemImage: "tag", count: item.count)
+                            .tag(SidebarFilter.tag(item.name))
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    private func sidebarRow(title: String, systemImage: String, count: Int) -> some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+                .lineLimit(1)
+            Spacer()
+            if count > 0 {
+                Text("\(count)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
