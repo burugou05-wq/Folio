@@ -93,8 +93,12 @@ public struct MainContentView: View {
         .sheet(isPresented: $updater.isUpdateSheetPresented) {
             UpdateSheet(updater: updater)
         }
+        .sheet(isPresented: $store.isSyncSheetPresented) {
+            GoogleSyncSheet(store: store)
+        }
         .task {
             updater.performLaunchCheckIfNeeded()
+            store.performLaunchSyncIfNeeded()
         }
         .alert(
             "エラー",
@@ -179,6 +183,9 @@ public struct MainContentView: View {
                     Button("AI検索インデックスを再構築") {
                         store.reindexAllArtworks()
                     }
+                    Button("Google Drive 同期設定...") {
+                        store.presentSyncSettings()
+                    }
                     Button("アップデートを確認...") {
                         Task {
                             await updater.checkForUpdates(userInitiated: true)
@@ -187,8 +194,31 @@ public struct MainContentView: View {
                 } label: {
                     Label("表示設定", systemImage: "arrow.up.arrow.down")
                 }
-                .help("並び替え・インデックス・アップデート")
+                .help("並び替え・同期設定・インデックス・アップデート")
             }
+
+            Button {
+                if store.authService.isSignedIn {
+                    Task {
+                        await store.syncWithGoogleDrive(userInitiated: true)
+                    }
+                } else {
+                    store.presentSyncSettings()
+                }
+            } label: {
+                if store.isSyncing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .help("Google Drive と同期中...")
+                } else {
+                    Label(
+                        store.authService.isSignedIn ? "同期" : "Google Drive 同期",
+                        systemImage: store.authService.isSignedIn ? "arrow.triangle.2.circlepath" : "externaldrive.badge.icloud"
+                    )
+                }
+            }
+            .disabled(store.isSyncing)
+            .help(syncButtonHelpText)
 
             Button {
                 if updater.availableRelease != nil {
@@ -221,5 +251,15 @@ public struct MainContentView: View {
             }
             .help("画像を追加 (Cmd+N)")
         }
+    }
+
+    private var syncButtonHelpText: String {
+        guard store.authService.isSignedIn else {
+            return "Google Drive 同期を設定する"
+        }
+        if let lastSyncedAt = store.lastSyncedAt {
+            return "Google Drive と同期 (最終同期: \(lastSyncedAt.formatted(date: .omitted, time: .shortened)))"
+        }
+        return "Google Drive と同期 (Cmd+Shift+S)"
     }
 }

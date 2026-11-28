@@ -36,17 +36,31 @@ public final class LibraryStore {
     public var pendingStagingDirectory: URL?
     public var isImportSheetPresented: Bool = false
     public var isXLinkSheetPresented: Bool = false
+    public var isSyncSheetPresented: Bool = false
     private var hasQueuedImportAfterXLinkDismiss: Bool = false
     public var isIndexingInBackground: Bool = false
     public var lastErrorMessage: String?
 
     public let storage: LibraryStorage
+    public let authService: GoogleAuthService
+    public private(set) var syncState: SyncState
+    public private(set) var syncStatus: SyncStatus = .idle
+
+    private let customDriveTransport: (any GoogleDriveTransport)?
     private let indexer = VisualIndexer()
     private let searchEngine = SemanticSearchEngine()
     private var indexingTask: Task<Void, Never>?
+    private var autoSyncTask: Task<Void, Never>?
+    private var hasPerformedLaunchSync: Bool = false
 
-    public init(storage: LibraryStorage = LibraryStorage()) {
+    public init(
+        storage: LibraryStorage = LibraryStorage(),
+        driveTransport: (any GoogleDriveTransport)? = nil
+    ) {
         self.storage = storage
+        self.customDriveTransport = driveTransport
+        self.authService = GoogleAuthService(storage: storage)
+        self.syncState = storage.loadSyncState()
         load()
     }
 
@@ -59,11 +73,169 @@ public final class LibraryStore {
         }
     }
 
-    public func save() {
+    public func save(triggerAutoSync: Bool = true) {
         do {
             try storage.saveArtworks(artworks)
+            if triggerAutoSync {
+                scheduleAutoSyncIfNeeded()
+            }
         } catch {
             lastErrorMessage = "ライブラリの保存に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Google Drive Sync
+
+    public var isSyncing: Bool {
+        switch syncStatus {
+        case .authenticating, .syncing:
+            return true
+        case .idle, .succeeded, .error:
+            return false
+        }
+    }
+
+    public var lastSyncedAt: Date? {
+        syncState.lastSyncedAt
+    }
+
+    public var driveRootFolderURL: URL? {
+        guard let rootFolderId = syncState.rootFolderId, !rootFolderId.isEmpty else {
+            return nil
+        }
+        return URL(string: "https://drive.google.com/drive/folders/\(rootFolderId)")
+    }
+
+    public func presentSyncSettings() {
+        isSyncSheetPresented = true
+    }
+
+    public func performLaunchSyncIfNeeded() {
+        guard !hasPerformedLaunchSync else { return }
+        hasPerformedLaunchSync = true
+        guard authService.isSignedIn, authService.config.autoSyncEnabled else { return }
+        Task {
+            await syncWithGoogleDrive(userInitiated: false)
+        }
+    }
+
+    public func signInToGoogleDrive() async {
+        guard !isSyncing else { return }
+        syncStatus = .authenticating
+        do {
+            try await authService.signIn()
+            syncStatus = .idle
+            await syncWithGoogleDrive(userInitiated: true)
+        } catch {
+            syncStatus = .error(error.localizedDescription)
+        }
+    }
+
+    public func signOutFromGoogleDrive() {
+        autoSyncTask?.cancel()
+        authService.signOut()
+        syncStatus = .idle
+    }
+
+    public func syncWithGoogleDrive(userInitiated: Bool = true) async {
+        guard !isSyncing else { return }
+
+        if customDriveTransport == nil && !authService.isSignedIn {
+            if userInitiated {
+                isSyncSheetPresented = true
+            }
+            return
+        }
+
+        autoSyncTask?.cancel()
+        syncStatus = .syncing("同期の準備をしています...")
+
+        let transport: any GoogleDriveTransport
+        if let customDriveTransport {
+            transport = customDriveTransport
+        } else {
+            let auth = self.authService
+            transport = GoogleDriveClient {
+                try await auth.validAccessToken()
+            }
+        }
+
+        let engine = LibrarySyncEngine(transport: transport)
+        let snapshotArtworks = artworks
+        let snapshotState = syncState
+
+        do {
+            let result = try await engine.sync(
+                localArtworks: snapshotArtworks,
+                syncState: snapshotState,
+                storage: storage
+            ) { [weak self] message in
+                await MainActor.run {
+                    self?.syncStatus = .syncing(message)
+                }
+            }
+
+            // Preserve any local mutations made while network requests were in flight
+            let snapshotByID = Dictionary(uniqueKeysWithValues: snapshotArtworks.map { ($0.id, $0) })
+            var merged = result.artworks
+            var mergedIDs = Set(merged.map(\.id))
+            for currentArtwork in artworks {
+                if let before = snapshotByID[currentArtwork.id] {
+                    if currentArtwork.updatedAt > before.updatedAt,
+                       let idx = merged.firstIndex(where: { $0.id == currentArtwork.id }),
+                       currentArtwork.updatedAt >= merged[idx].updatedAt {
+                        merged[idx] = currentArtwork
+                    }
+                } else if result.syncState.pendingDeletionDate(for: currentArtwork.id) == nil,
+                          !mergedIDs.contains(currentArtwork.id) {
+                    merged.insert(currentArtwork, at: 0)
+                    mergedIDs.insert(currentArtwork.id)
+                }
+            }
+
+            artworks = merged
+            syncState = result.syncState
+
+            if let selectedID = selectedArtworkID, !artworks.contains(where: { $0.id == selectedID }) {
+                selectedArtworkID = nil
+            }
+            if let anchorID = similarityAnchorID, !artworks.contains(where: { $0.id == anchorID }) {
+                similarityAnchorID = nil
+            }
+            let validIDs = Set(artworks.map(\.id))
+            backStack.removeAll { snapshot in
+                (snapshot.selectedArtworkID.map { !validIDs.contains($0) } ?? false) ||
+                (snapshot.similarityAnchorID.map { !validIDs.contains($0) } ?? false)
+            }
+            forwardStack.removeAll { snapshot in
+                (snapshot.selectedArtworkID.map { !validIDs.contains($0) } ?? false) ||
+                (snapshot.similarityAnchorID.map { !validIDs.contains($0) } ?? false)
+            }
+
+            save(triggerAutoSync: false)
+            try? storage.saveSyncState(syncState)
+            syncStatus = .succeeded(result.summary)
+
+            if !result.artworkIDsNeedingVisualIndex.isEmpty {
+                scheduleMissingVisualAnalysis()
+            }
+        } catch {
+            syncStatus = .error(error.localizedDescription)
+            if userInitiated && !isSyncSheetPresented {
+                lastErrorMessage = "Google Drive 同期エラー: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func scheduleAutoSyncIfNeeded() {
+        guard customDriveTransport != nil || (authService.isSignedIn && authService.config.autoSyncEnabled) else {
+            return
+        }
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, let self else { return }
+            await self.syncWithGoogleDrive(userInitiated: false)
         }
     }
 
@@ -400,6 +572,10 @@ public final class LibraryStore {
         guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
         artworks.remove(at: index)
         storage.removeArtworkDirectory(artworkID: artworkID)
+        if syncState.record(for: artworkID) != nil {
+            syncState.markPendingDeletion(artworkID: artworkID, at: Date())
+            try? storage.saveSyncState(syncState)
+        }
         if selectedArtworkID == artworkID {
             selectedArtworkID = nil
         }
@@ -625,7 +801,7 @@ public final class LibraryStore {
             if let analysis = await self.indexer.analyzeImage(at: url),
                let idx = self.artworks.firstIndex(where: { $0.id == artworkID }) {
                 self.artworks[idx].visualAnalysis = analysis
-                self.save()
+                self.save(triggerAutoSync: false)
             }
         }
     }
@@ -650,7 +826,7 @@ public final class LibraryStore {
                 }
             }
             if didUpdate {
-                self.save()
+                self.save(triggerAutoSync: false)
             }
         }
     }

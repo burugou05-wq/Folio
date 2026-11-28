@@ -39,6 +39,20 @@ struct FolioApp: App {
                 .keyboardShortcut("l", modifiers: [.command])
             }
             CommandGroup(after: .sidebar) {
+                Button("Google Drive と同期") {
+                    Task {
+                        await store.syncWithGoogleDrive(userInitiated: true)
+                    }
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(store.isSyncing)
+
+                Button("Google Drive 同期設定...") {
+                    store.presentSyncSettings()
+                }
+
+                Divider()
+
                 Button("AI検索インデックスを再構築") {
                     store.reindexAllArtworks()
                 }

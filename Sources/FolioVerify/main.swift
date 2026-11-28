@@ -314,6 +314,162 @@ struct FolioVerifyMain {
         }
 
         print("[PASS] Characters backward compatibility, AppUpdater, and Navigation history")
+
+        // 7. PortableArtwork, fractional ISO8601 dates, and vision-cache.json migration
+        let legacyWithVisionRoot = root.appendingPathComponent("LegacyVisionStore", isDirectory: true)
+        let legacyVisionStorage = LibraryStorage(rootURL: legacyWithVisionRoot)
+        let legacyArtID = UUID()
+        let legacyArt = Artwork(
+            id: legacyArtID,
+            title: "レガシー作品",
+            artist: "作者L",
+            pages: [
+                ArtworkPage(
+                    id: UUID(),
+                    relativePath: "Artworks\\\(legacyArtID.uuidString)\\page1.png",
+                    originalFileName: "page1.png"
+                )
+            ],
+            visualAnalysis: VisualAnalysis(
+                labels: ["sky"],
+                colorTags: ["青"],
+                featurePrintData: Data([1, 2, 3, 4])
+            )
+        )
+        try legacyVisionStorage.ensureDirectories()
+        let legacyEncoder = FolioDateCodec.makeSyncEncoder()
+        try legacyEncoder.encode([legacyArt]).write(to: legacyVisionStorage.metadataURL)
+
+        let migratedLoaded = try legacyVisionStorage.loadArtworks()
+        try check(migratedLoaded.first?.visualAnalysis?.featurePrintData == Data([1, 2, 3, 4]), "Expected legacy visualAnalysis preserved after load")
+        try check(FileManager.default.fileExists(atPath: legacyVisionStorage.visionCacheURL.path), "Expected vision-cache.json created after migration")
+        let cleanedLibraryJSON = try String(contentsOf: legacyVisionStorage.metadataURL, encoding: .utf8)
+        try check(!cleanedLibraryJSON.contains("featurePrintData"), "Expected library.json stripped of featurePrintData")
+
+        let portable = PortableArtwork(artwork: legacyArt)
+        try check(portable.pages.first?.relativePath == "Artworks/\(legacyArtID.uuidString)/page1.png", "Expected backslash normalized to forward slash")
+        let portableData = try FolioDateCodec.makeSyncEncoder().encode(portable)
+        let portableText = String(data: portableData, encoding: .utf8) ?? ""
+        try check(!portableText.contains("featurePrintData") && !portableText.contains("visualAnalysis"), "Expected PortableArtwork JSON without visualAnalysis")
+        try check(FolioDateCodec.date(from: "2026-11-28T04:40:00.123456Z") != nil, "Expected fractional ISO8601 parse")
+        print("[PASS] PortableArtwork normalization and vision-cache.json migration")
+
+        // 8. Two-way Google Drive Sync simulation (Mac <-> Android)
+        let mockDrive = MockGoogleDriveTransport()
+        let macStorage = LibraryStorage(rootURL: root.appendingPathComponent("MacSyncStore", isDirectory: true))
+        let secondDeviceStorage = LibraryStorage(rootURL: root.appendingPathComponent("SecondDeviceStore", isDirectory: true))
+
+        let artworkAId: UUID = try await MainActor.run {
+            let store = LibraryStore(storage: macStorage, driveTransport: mockDrive)
+            let created = try store.createArtwork(
+                imageURLs: [img1, img2],
+                title: "Macから追加",
+                artist: "絵師Mac",
+                workKind: .original,
+                sourceSeries: "",
+                tags: ["青", "テスト"],
+                sourceLinks: []
+            )
+            return created.id
+        }
+
+        // First sync: Mac uploads Artwork A
+        let macStore = await MainActor.run { LibraryStore(storage: macStorage, driveTransport: mockDrive) }
+        await macStore.syncWithGoogleDrive(userInitiated: true)
+        let macSyncedA = await MainActor.run { macStore.artwork(withID: artworkAId) }
+        try check(macSyncedA != nil, "Expected Artwork A on Mac after first sync")
+        let driveFilesAfterMacUpload = try await mockDrive.listFolioFiles()
+        try check(driveFilesAfterMacUpload.contains(where: { $0.name == "artwork.json" }), "Expected artwork.json on Drive")
+
+        // Simulated Android adds Artwork B directly to Drive
+        let androidArtID = UUID()
+        let androidPageID = UUID()
+        let androidImageData = try Data(contentsOf: img1)
+        let rootStruct = try await mockDrive.ensureRootStructure(cachedRootId: nil, cachedArtworksId: nil, cachedTombstonesId: nil)
+        let androidFolder = try await mockDrive.createFolder(
+            name: androidArtID.uuidString,
+            parentId: rootStruct.artworksFolderId,
+            appProperties: ["folioKind": "artworkFolder", "artworkId": androidArtID.uuidString]
+        )
+        _ = try await mockDrive.uploadFile(
+            name: "\(androidPageID.uuidString).png",
+            mimeType: "image/png",
+            parentId: androidFolder.id,
+            data: androidImageData,
+            appProperties: ["folioKind": "artworkPage", "artworkId": androidArtID.uuidString, "pageId": androidPageID.uuidString],
+            existingFileId: nil
+        )
+        let androidCreatedAt = Date()
+        let androidArtwork = Artwork(
+            id: androidArtID,
+            title: "Androidから追加",
+            artist: "絵師Android",
+            workKind: .derivative,
+            sourceSeries: "テスト原作",
+            tags: ["スマホ"],
+            pages: [
+                ArtworkPage(
+                    id: androidPageID,
+                    relativePath: "Artworks/\(androidArtID.uuidString)/\(androidPageID.uuidString).png",
+                    originalFileName: "android.png",
+                    pixelWidth: 120,
+                    pixelHeight: 160,
+                    fileSizeBytes: Int64(androidImageData.count)
+                )
+            ],
+            createdAt: androidCreatedAt,
+            updatedAt: androidCreatedAt
+        )
+        let androidMetaData = try FolioDateCodec.makeSyncEncoder().encode(PortableArtwork(artwork: androidArtwork))
+        _ = try await mockDrive.uploadFile(
+            name: "artwork.json",
+            mimeType: "application/json",
+            parentId: androidFolder.id,
+            data: androidMetaData,
+            appProperties: [
+                "folioKind": "artworkMeta",
+                "artworkId": androidArtID.uuidString,
+                "updatedAt": FolioDateCodec.string(from: androidCreatedAt)
+            ],
+            existingFileId: nil
+        )
+
+        // Mac syncs -> should now see Android's artwork B and download its image
+        await macStore.syncWithGoogleDrive(userInitiated: true)
+        let downloadedB = await MainActor.run { macStore.artwork(withID: androidArtID) }
+        try check(downloadedB?.title == "Androidから追加", "Expected Mac to receive Artwork B from Android")
+        if let pageB = downloadedB?.pages.first {
+            let localPageURL = macStorage.fileURL(for: pageB)
+            try check(FileManager.default.fileExists(atPath: localPageURL.path), "Expected Artwork B image file downloaded locally on Mac")
+        } else {
+            throw NSError(domain: "FolioVerify", code: 5, userInfo: [NSLocalizedDescriptionKey: "Missing page on downloaded artwork B"])
+        }
+
+        // Second device syncs and gets both A and B
+        let secondStore = await MainActor.run { LibraryStore(storage: secondDeviceStorage, driveTransport: mockDrive) }
+        await secondStore.syncWithGoogleDrive(userInitiated: true)
+        let secondCount = await MainActor.run { secondStore.artworks.count }
+        try check(secondCount == 2, "Expected second device to receive both A and B")
+
+        // Mac edits Artwork A tags and syncs; second device sees the update
+        await MainActor.run {
+            macStore.addTag("お気に入り追加", to: artworkAId)
+        }
+        await macStore.syncWithGoogleDrive(userInitiated: true)
+        await secondStore.syncWithGoogleDrive(userInitiated: true)
+        let updatedAOnSecond = await MainActor.run { secondStore.artwork(withID: artworkAId) }
+        try check(updatedAOnSecond?.tags.contains("お気に入り追加") == true, "Expected tag edit synced to second device")
+
+        // Mac deletes Artwork B -> Tombstone removes it on second device after sync
+        await MainActor.run {
+            macStore.deleteArtwork(artworkID: androidArtID)
+        }
+        await macStore.syncWithGoogleDrive(userInitiated: true)
+        await secondStore.syncWithGoogleDrive(userInitiated: true)
+        let deletedBOnSecond = await MainActor.run { secondStore.artwork(withID: androidArtID) }
+        try check(deletedBOnSecond == nil, "Expected Artwork B deleted on second device via tombstone")
+
+        print("[PASS] Google Drive two-way sync, page downloads, edits, and tombstones")
         print("All FolioVerify checks passed.")
     }
 
@@ -322,5 +478,120 @@ struct FolioVerifyMain {
             throw NSError(domain: "FolioVerify", code: 99, userInfo: [NSLocalizedDescriptionKey: "Unexpected nil value"])
         }
         return value
+    }
+}
+
+actor MockGoogleDriveTransport: GoogleDriveTransport {
+    private var files: [String: DriveFile] = [:]
+    private var contents: [String: Data] = [:]
+    private var nextID: Int = 1
+
+    private func allocateID() -> String {
+        let id = "mock-file-\(nextID)"
+        nextID += 1
+        return id
+    }
+
+    func ensureRootStructure(
+        cachedRootId: String?,
+        cachedArtworksId: String?,
+        cachedTombstonesId: String?
+    ) async throws -> DriveRootStructure {
+        let active = files.values.filter { $0.trashed != true }
+        let root: DriveFile
+        if let cachedRootId, let existing = files[cachedRootId], existing.trashed != true {
+            root = existing
+        } else if let existing = active.first(where: { $0.isFolder && $0.appProperties?["folioKind"] == "root" }) {
+            root = existing
+        } else {
+            root = try await createFolder(name: "Folio", parentId: "root", appProperties: ["folioKind": "root"])
+        }
+
+        let artworks: DriveFile
+        if let cachedArtworksId, let existing = files[cachedArtworksId], existing.trashed != true {
+            artworks = existing
+        } else if let existing = active.first(where: { $0.isFolder && $0.parents?.contains(root.id) == true && $0.name == "Artworks" }) {
+            artworks = existing
+        } else {
+            artworks = try await createFolder(name: "Artworks", parentId: root.id, appProperties: ["folioKind": "artworksRoot"])
+        }
+
+        let tombstones: DriveFile
+        if let cachedTombstonesId, let existing = files[cachedTombstonesId], existing.trashed != true {
+            tombstones = existing
+        } else if let existing = active.first(where: { $0.isFolder && $0.parents?.contains(root.id) == true && $0.name == "Tombstones" }) {
+            tombstones = existing
+        } else {
+            tombstones = try await createFolder(name: "Tombstones", parentId: root.id, appProperties: ["folioKind": "tombstonesRoot"])
+        }
+
+        return DriveRootStructure(
+            rootFolderId: root.id,
+            artworksFolderId: artworks.id,
+            tombstonesFolderId: tombstones.id,
+            manifestFileId: nil
+        )
+    }
+
+    func listFolioFiles() async throws -> [DriveFile] {
+        files.values.filter { $0.trashed != true }
+    }
+
+    func createFolder(name: String, parentId: String, appProperties: [String: String]) async throws -> DriveFile {
+        let id = allocateID()
+        let file = DriveFile(
+            id: id,
+            name: name,
+            mimeType: GoogleDriveClient.folderMimeType,
+            parents: [parentId],
+            modifiedTime: Date(),
+            appProperties: appProperties,
+            trashed: false
+        )
+        files[id] = file
+        return file
+    }
+
+    func uploadFile(
+        name: String,
+        mimeType: String,
+        parentId: String,
+        data: Data,
+        appProperties: [String: String],
+        existingFileId: String?
+    ) async throws -> DriveFile {
+        let id = existingFileId ?? allocateID()
+        let existingParents = existingFileId.flatMap { files[$0]?.parents } ?? [parentId]
+        let file = DriveFile(
+            id: id,
+            name: name,
+            mimeType: mimeType,
+            parents: existingParents,
+            modifiedTime: Date(),
+            size: "\(data.count)",
+            appProperties: appProperties,
+            trashed: false
+        )
+        files[id] = file
+        contents[id] = data
+        return file
+    }
+
+    func downloadData(fileId: String) async throws -> Data {
+        guard let data = contents[fileId] else {
+            throw GoogleDriveError.apiError(statusCode: 404, message: "Not found")
+        }
+        return data
+    }
+
+    func trashFile(fileId: String) async throws {
+        if var file = files[fileId] {
+            file.trashed = true
+            files[fileId] = file
+        }
+        for (childID, var child) in files where child.parents?.contains(fileId) == true {
+            child.trashed = true
+            files[childID] = child
+        }
     }
 }

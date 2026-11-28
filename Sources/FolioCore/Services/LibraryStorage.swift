@@ -19,6 +19,22 @@ public struct LibraryStorage: Sendable {
         rootURL.appendingPathComponent("library.json", isDirectory: false)
     }
 
+    public var visionCacheURL: URL {
+        rootURL.appendingPathComponent("vision-cache.json", isDirectory: false)
+    }
+
+    public var syncStateURL: URL {
+        rootURL.appendingPathComponent("sync-state.json", isDirectory: false)
+    }
+
+    public var authTokensURL: URL {
+        rootURL.appendingPathComponent("auth-tokens.json", isDirectory: false)
+    }
+
+    public var syncConfigURL: URL {
+        rootURL.appendingPathComponent("sync-config.json", isDirectory: false)
+    }
+
     public var artworksDirectoryURL: URL {
         rootURL.appendingPathComponent("Artworks", isDirectory: true)
     }
@@ -40,18 +56,149 @@ public struct LibraryStorage: Sendable {
             return []
         }
         let data = try Data(contentsOf: metadataURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([Artwork].self, from: data)
+        let decoder = FolioDateCodec.makeSyncDecoder()
+        var artworks = try decoder.decode([Artwork].self, from: data)
+        var visionCache = loadVisionCache()
+
+        var migratedLegacyVisualAnalysis = false
+        for idx in artworks.indices {
+            let key = artworks[idx].id.uuidString
+            if let embedded = artworks[idx].visualAnalysis {
+                if visionCache[key] == nil {
+                    visionCache[key] = embedded
+                }
+                migratedLegacyVisualAnalysis = true
+            } else if let cached = visionCache[key] {
+                artworks[idx].visualAnalysis = cached
+            }
+        }
+
+        if migratedLegacyVisualAnalysis {
+            try? saveVisionCache(visionCache)
+            try? saveMetadataOnly(artworks)
+        }
+
+        return artworks
     }
 
     public func saveArtworks(_ artworks: [Artwork]) throws {
         try ensureDirectories()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(artworks)
+        try saveMetadataOnly(artworks)
+
+        var visionCache: [String: VisualAnalysis] = [:]
+        for artwork in artworks {
+            if let analysis = artwork.visualAnalysis {
+                visionCache[artwork.id.uuidString] = analysis
+            }
+        }
+        try saveVisionCache(visionCache)
+    }
+
+    private func saveMetadataOnly(_ artworks: [Artwork]) throws {
+        let stripped = artworks.map { artwork -> Artwork in
+            var copy = artwork
+            copy.visualAnalysis = nil
+            return copy
+        }
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(stripped)
         try data.write(to: metadataURL, options: [.atomic])
+    }
+
+    public func loadVisionCache() -> [String: VisualAnalysis] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: visionCacheURL.path),
+              let data = try? Data(contentsOf: visionCacheURL) else {
+            return [:]
+        }
+        let decoder = FolioDateCodec.makeSyncDecoder()
+        return (try? decoder.decode([String: VisualAnalysis].self, from: data)) ?? [:]
+    }
+
+    public func saveVisionCache(_ cache: [String: VisualAnalysis]) throws {
+        try ensureDirectories()
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(cache)
+        try data.write(to: visionCacheURL, options: [.atomic])
+    }
+
+    public func loadSyncState() -> SyncState {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: syncStateURL.path),
+              let data = try? Data(contentsOf: syncStateURL) else {
+            return SyncState()
+        }
+        let decoder = FolioDateCodec.makeSyncDecoder()
+        return (try? decoder.decode(SyncState.self, from: data)) ?? SyncState()
+    }
+
+    public func saveSyncState(_ state: SyncState) throws {
+        try ensureDirectories()
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(state)
+        try data.write(to: syncStateURL, options: [.atomic])
+    }
+
+    public func loadAuthTokens() -> GoogleAuthTokens? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: authTokensURL.path),
+              let data = try? Data(contentsOf: authTokensURL) else {
+            return nil
+        }
+        let decoder = FolioDateCodec.makeSyncDecoder()
+        return try? decoder.decode(GoogleAuthTokens.self, from: data)
+    }
+
+    public func saveAuthTokens(_ tokens: GoogleAuthTokens) throws {
+        try ensureDirectories()
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(tokens)
+        try data.write(to: authTokensURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: authTokensURL.path)
+    }
+
+    public func clearAuthTokens() {
+        try? FileManager.default.removeItem(at: authTokensURL)
+    }
+
+    public func loadSyncConfig() -> GoogleSyncConfig {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: syncConfigURL.path),
+           let data = try? Data(contentsOf: syncConfigURL) {
+            let decoder = FolioDateCodec.makeSyncDecoder()
+            if let decoded = try? decoder.decode(GoogleSyncConfig.self, from: data) {
+                return decoded
+            }
+        }
+        let envClientID = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_ID"] ?? ""
+        let envClientSecret = ProcessInfo.processInfo.environment["FOLIO_GOOGLE_CLIENT_SECRET"] ?? ""
+        return GoogleSyncConfig(clientID: envClientID, clientSecret: envClientSecret, autoSyncEnabled: true)
+    }
+
+    public func saveSyncConfig(_ config: GoogleSyncConfig) throws {
+        try ensureDirectories()
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(config)
+        try data.write(to: syncConfigURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: syncConfigURL.path)
+    }
+
+    @discardableResult
+    public func writeSyncedPageData(_ data: Data, artworkID: UUID, page: ArtworkPage) throws -> URL {
+        try ensureDirectories()
+        let fm = FileManager.default
+        let artworkDir = artworksDirectoryURL.appendingPathComponent(artworkID.uuidString, isDirectory: true)
+        if !fm.fileExists(atPath: artworkDir.path) {
+            try fm.createDirectory(at: artworkDir, withIntermediateDirectories: true)
+        }
+        let rawName = URL(fileURLWithPath: page.relativePath.replacingOccurrences(of: "\\", with: "/")).lastPathComponent
+        let ext = URL(fileURLWithPath: rawName).pathExtension
+        let safeFileName = rawName.isEmpty
+            ? "\(page.id.uuidString).\(ext.isEmpty ? "png" : ext.lowercased())"
+            : rawName
+        let destinationURL = artworkDir.appendingPathComponent(safeFileName, isDirectory: false)
+        try data.write(to: destinationURL, options: [.atomic])
+        return destinationURL
     }
 
     public func fileURL(for page: ArtworkPage) -> URL {
