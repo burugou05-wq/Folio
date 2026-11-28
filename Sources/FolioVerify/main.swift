@@ -201,6 +201,67 @@ struct FolioVerifyMain {
         try check(parsedVx?.canonicalURL == "https://x.com/artist_b/status/888", "Expected canonical x.com URL")
 
         print("[PASS] XMediaDownloader parsing and metadata extraction")
+
+        // 5. Character metadata, legacy JSON backward-compatibility, and AppUpdater
+        let legacyJSON = """
+        [
+          {
+            "id": "00000000-0000-0000-0000-000000000001",
+            "title": "旧バージョン作品",
+            "artist": "作者X",
+            "workKind": "original",
+            "sourceSeries": "",
+            "tags": ["風景"],
+            "sourceLinks": [],
+            "pages": [],
+            "note": "",
+            "isFavorite": false,
+            "createdAt": "2026-11-28T00:00:00Z",
+            "updatedAt": "2026-11-28T00:00:00Z"
+          }
+        ]
+        """.data(using: .utf8)!
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decodedLegacy = try decoder.decode([Artwork].self, from: legacyJSON)
+        try check(decodedLegacy.first?.characters == [], "Expected legacy artwork without characters key to decode cleanly")
+
+        let charArtwork = Artwork(
+            title: "魔法使いの夜",
+            artist: "イラストレーター",
+            workKind: .derivative,
+            sourceSeries: "サンプル作品",
+            characters: ["蒼崎青子", "久遠寺有珠"],
+            tags: ["夜景"]
+        )
+        let charSearch = engine.search(query: "久遠寺有珠", in: [charArtwork, nightArtwork], mode: .text)
+        try check(charSearch.map(\.id) == [charArtwork.id], "Expected character search match")
+
+        try check(AppUpdater.isVersion("1.0.2", newerThan: "1.0.1"), "Expected 1.0.2 > 1.0.1")
+        try check(!AppUpdater.isVersion("1.0.1", newerThan: "1.0.2"), "Expected 1.0.1 !> 1.0.2")
+        try check(!AppUpdater.isVersion("v1.0.2", newerThan: "1.0.2"), "Expected equal versions false")
+
+        let releaseJSON = """
+        {
+          "tag_name": "v1.0.2",
+          "html_url": "https://github.com/burugou05-wq/Folio/releases/tag/v1.0.2",
+          "body": "キャラクター設定と自動アップデートを追加",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Folio-v1.0.2-macOS-x86_64.dmg",
+              "size": 1900000,
+              "browser_download_url": "https://github.com/burugou05-wq/Folio/releases/download/v1.0.2/Folio-v1.0.2-macOS-x86_64.dmg"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedRelease = AppUpdater.parseLatestReleaseJSON(releaseJSON)
+        try check(parsedRelease?.version == "1.0.2", "Expected parsed release version 1.0.2")
+        try check(parsedRelease?.dmgFileName == "Folio-v1.0.2-macOS-x86_64.dmg", "Expected parsed DMG filename")
+
+        print("[PASS] Characters backward compatibility and AppUpdater")
         print("All FolioVerify checks passed.")
     }
 

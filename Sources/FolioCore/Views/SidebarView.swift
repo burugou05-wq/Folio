@@ -3,6 +3,13 @@ import SwiftUI
 public struct SidebarView: View {
     @Bindable var store: LibraryStore
 
+    @AppStorage("Folio.Sidebar.LibraryExpanded") private var isLibraryExpanded = true
+    @AppStorage("Folio.Sidebar.KindExpanded") private var isKindExpanded = true
+    @AppStorage("Folio.Sidebar.SeriesExpanded") private var isSeriesExpanded = true
+    @AppStorage("Folio.Sidebar.CharactersExpanded") private var isCharactersExpanded = true
+    @AppStorage("Folio.Sidebar.ArtistsExpanded") private var isArtistsExpanded = true
+    @AppStorage("Folio.Sidebar.TagsExpanded") private var isTagsExpanded = true
+
     public init(store: LibraryStore) {
         self.store = store
     }
@@ -22,7 +29,7 @@ public struct SidebarView: View {
 
     public var body: some View {
         List(selection: selectionBinding) {
-            Section("ライブラリ") {
+            Section("ライブラリ", isExpanded: $isLibraryExpanded) {
                 sidebarRow(title: "すべての作品", systemImage: "square.grid.2x2", count: store.artworks.count)
                     .tag(SidebarFilter.all)
 
@@ -33,7 +40,7 @@ public struct SidebarView: View {
                     .tag(SidebarFilter.multiPage)
             }
 
-            Section("区分") {
+            Section("区分", isExpanded: $isKindExpanded) {
                 sidebarRow(title: "オリジナル", systemImage: "pencil.and.outline", count: store.originalCount)
                     .tag(SidebarFilter.original)
 
@@ -42,7 +49,7 @@ public struct SidebarView: View {
             }
 
             if !store.allSeries.isEmpty {
-                Section("元作品") {
+                Section("元作品", isExpanded: $isSeriesExpanded) {
                     ForEach(store.allSeries, id: \.name) { item in
                         sidebarRow(title: item.name, systemImage: "books.vertical", count: item.count)
                             .tag(SidebarFilter.series(item.name))
@@ -50,8 +57,17 @@ public struct SidebarView: View {
                 }
             }
 
+            if !store.allCharacters.isEmpty {
+                Section("キャラクター", isExpanded: $isCharactersExpanded) {
+                    ForEach(store.allCharacters, id: \.name) { item in
+                        sidebarRow(title: item.name, systemImage: "person.crop.square", count: item.count)
+                            .tag(SidebarFilter.character(item.name))
+                    }
+                }
+            }
+
             if !store.allArtists.isEmpty {
-                Section("作者") {
+                Section("作者", isExpanded: $isArtistsExpanded) {
                     ForEach(store.allArtists, id: \.name) { item in
                         sidebarRow(title: item.name, systemImage: "person", count: item.count)
                             .tag(SidebarFilter.artist(item.name))
@@ -60,7 +76,7 @@ public struct SidebarView: View {
             }
 
             if !store.allTags.isEmpty {
-                Section("タグ") {
+                Section("タグ", isExpanded: $isTagsExpanded) {
                     ForEach(store.allTags, id: \.name) { item in
                         sidebarRow(title: item.name, systemImage: "tag", count: item.count)
                             .tag(SidebarFilter.tag(item.name))

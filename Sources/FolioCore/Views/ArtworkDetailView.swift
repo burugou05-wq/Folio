@@ -15,7 +15,6 @@ public struct ArtworkDetailView: View {
     @State private var isHUDHovered: Bool = false
     @State private var isDropTargeted: Bool = false
 
-    @State private var newTagText: String = ""
     @State private var newLinkURL: String = ""
     @State private var newLinkLabel: String = ""
     @State private var showDeleteConfirmation: Bool = false
@@ -396,6 +395,8 @@ public struct ArtworkDetailView: View {
                 Divider()
                 metadataSection
                 Divider()
+                charactersSection
+                Divider()
                 tagsSection
                 Divider()
                 sourceLinksSection
@@ -550,67 +551,34 @@ public struct ArtworkDetailView: View {
         }
     }
 
+    private var charactersSection: some View {
+        ChipTokenEditor(
+            title: "キャラクター",
+            placeholder: "キャラクター名を入力",
+            items: artwork.characters,
+            suggestions: store.allCharacters.map(\.name),
+            onAdd: { store.addCharacter($0, to: artwork.id) },
+            onRemove: { store.removeCharacter($0, from: artwork.id) },
+            onSelect: { character in
+                store.selectedFilter = .character(character)
+                store.selectedArtworkID = nil
+            }
+        )
+    }
+
     private var tagsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("タグ")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if !artwork.tags.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(artwork.tags, id: \.self) { tag in
-                        HStack(spacing: 4) {
-                            Button {
-                                store.selectedFilter = .tag(tag)
-                                store.selectedArtworkID = nil
-                            } label: {
-                                Text(tag)
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                store.removeTag(tag, from: artwork.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption2)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.14), in: Capsule())
-                    }
-                }
+        ChipTokenEditor(
+            title: "タグ",
+            placeholder: "タグ名を入力",
+            items: artwork.tags,
+            suggestions: store.allTags.map(\.name),
+            onAdd: { store.addTag($0, to: artwork.id) },
+            onRemove: { store.removeTag($0, from: artwork.id) },
+            onSelect: { tag in
+                store.selectedFilter = .tag(tag)
+                store.selectedArtworkID = nil
             }
-
-            HStack(spacing: 6) {
-                TextField("タグを追加", text: $newTagText, prompt: Text("タグ名を入力"))
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(commitNewTag)
-                Button("追加") {
-                    commitNewTag()
-                }
-                .controlSize(.small)
-                .disabled(newTagText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
-            let suggestedTags = store.allTags.map(\.name).filter { !artwork.tags.contains($0) }.prefix(8)
-            if !suggestedTags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(Array(suggestedTags), id: \.self) { tag in
-                            Button("+ \(tag)") {
-                                store.addTag(tag, to: artwork.id)
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.mini)
-                        }
-                    }
-                }
-            }
-        }
+        )
     }
 
     private var sourceLinksSection: some View {
@@ -861,16 +829,6 @@ public struct ArtworkDetailView: View {
                 store.updateArtwork(current)
             }
         )
-    }
-
-    private func commitNewTag() {
-        let parts = newTagText
-            .split(whereSeparator: { $0 == "," || $0 == "、" })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        for part in parts where !part.isEmpty {
-            store.addTag(part, to: artwork.id)
-        }
-        newTagText = ""
     }
 
     private func commitNewLink() {

@@ -3,12 +3,14 @@ import SwiftUI
 
 public struct MainContentView: View {
     @Bindable var store: LibraryStore
+    @Bindable var updater: AppUpdater
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isFullScreenPresentation: Bool = false
     @State private var previousColumnVisibility: NavigationSplitViewVisibility = .all
 
-    public init(store: LibraryStore) {
+    public init(store: LibraryStore, updater: AppUpdater) {
         self.store = store
+        self.updater = updater
     }
 
     public var body: some View {
@@ -64,6 +66,12 @@ public struct MainContentView: View {
         .sheet(isPresented: $store.isXLinkSheetPresented) {
             XLinkImportSheet(store: store)
         }
+        .sheet(isPresented: $updater.isUpdateSheetPresented) {
+            UpdateSheet(updater: updater)
+        }
+        .task {
+            updater.performLaunchCheckIfNeeded()
+        }
         .alert(
             "エラー",
             isPresented: Binding(
@@ -90,6 +98,7 @@ public struct MainContentView: View {
         case .derivative: return "二次創作"
         case .multiPage: return "複数ページ作品"
         case .tag(let name): return "タグ: \(name)"
+        case .character(let name): return "キャラクター: \(name)"
         case .artist(let name): return "作者: \(name)"
         case .series(let name): return "元作品: \(name)"
         }
@@ -128,11 +137,33 @@ public struct MainContentView: View {
                     Button("AI検索インデックスを再構築") {
                         store.reindexAllArtworks()
                     }
+                    Button("アップデートを確認...") {
+                        Task {
+                            await updater.checkForUpdates(userInitiated: true)
+                        }
+                    }
                 } label: {
                     Label("表示設定", systemImage: "arrow.up.arrow.down")
                 }
-                .help("並び替え・インデックス")
+                .help("並び替え・インデックス・アップデート")
             }
+
+            Button {
+                if updater.availableRelease != nil {
+                    updater.isUpdateSheetPresented = true
+                } else {
+                    Task {
+                        await updater.checkForUpdates(userInitiated: true)
+                    }
+                }
+            } label: {
+                if let release = updater.availableRelease {
+                    Label("v\(release.version) が利用可能", systemImage: "arrow.down.circle.fill")
+                } else {
+                    Label("アップデート確認", systemImage: "arrow.down.circle")
+                }
+            }
+            .help(updater.availableRelease != nil ? "新しいバージョンの詳細を表示" : "GitHub Releases でアップデートを確認")
 
             Button {
                 store.presentXLinkImport()

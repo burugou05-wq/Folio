@@ -112,6 +112,7 @@ public struct Artwork: Identifiable, Codable, Hashable, Sendable {
     public var artist: String
     public var workKind: WorkKind
     public var sourceSeries: String
+    public var characters: [String]
     public var tags: [String]
     public var sourceLinks: [SourceLink]
     public var pages: [ArtworkPage]
@@ -127,6 +128,7 @@ public struct Artwork: Identifiable, Codable, Hashable, Sendable {
         artist: String = "",
         workKind: WorkKind = .original,
         sourceSeries: String = "",
+        characters: [String] = [],
         tags: [String] = [],
         sourceLinks: [SourceLink] = [],
         pages: [ArtworkPage] = [],
@@ -141,6 +143,7 @@ public struct Artwork: Identifiable, Codable, Hashable, Sendable {
         self.artist = artist
         self.workKind = workKind
         self.sourceSeries = sourceSeries
+        self.characters = characters
         self.tags = tags
         self.sourceLinks = sourceLinks
         self.pages = pages
@@ -149,6 +152,29 @@ public struct Artwork: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.visualAnalysis = visualAnalysis
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, artist, workKind, sourceSeries, characters, tags
+        case sourceLinks, pages, note, isFavorite, createdAt, updatedAt, visualAnalysis
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        workKind = try c.decodeIfPresent(WorkKind.self, forKey: .workKind) ?? .original
+        sourceSeries = try c.decodeIfPresent(String.self, forKey: .sourceSeries) ?? ""
+        characters = try c.decodeIfPresent([String].self, forKey: .characters) ?? []
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        sourceLinks = try c.decodeIfPresent([SourceLink].self, forKey: .sourceLinks) ?? []
+        pages = try c.decodeIfPresent([ArtworkPage].self, forKey: .pages) ?? []
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        visualAnalysis = try c.decodeIfPresent(VisualAnalysis.self, forKey: .visualAnalysis)
     }
 
     public var coverPage: ArtworkPage? {
@@ -177,6 +203,7 @@ public enum SidebarFilter: Hashable, Sendable {
     case derivative
     case multiPage
     case tag(String)
+    case character(String)
     case artist(String)
     case series(String)
 }

@@ -102,6 +102,7 @@ public struct SemanticSearchEngine: Sendable {
                 (artwork.title.lowercased(), "タイトル", 3.0),
                 (artwork.artist.lowercased(), "作者", 2.5),
                 (artwork.sourceSeries.lowercased(), "元作品", 2.5),
+                (artwork.characters.joined(separator: " ").lowercased(), "キャラクター", 2.4),
                 (artwork.tags.joined(separator: " ").lowercased(), "タグ", 2.2),
                 (artwork.sourceLinks.map { "\($0.platformName) \($0.urlString)" }.joined(separator: " ").lowercased(), "リンク", 1.2),
                 (artwork.note.lowercased(), "メモ", 1.0)
@@ -160,6 +161,7 @@ public struct SemanticSearchEngine: Sendable {
                 artwork.title,
                 artwork.artist,
                 artwork.sourceSeries,
+                artwork.characters.joined(separator: " "),
                 artwork.tags.joined(separator: " "),
                 artwork.note
             ].filter { !$0.isEmpty }.joined(separator: " ")

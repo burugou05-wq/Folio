@@ -55,10 +55,18 @@ public final class LibraryStore {
     // MARK: - Derived Collections
 
     public var allTags: [(name: String, count: Int)] {
+        countedStrings(from: artworks.map(\.tags))
+    }
+
+    public var allCharacters: [(name: String, count: Int)] {
+        countedStrings(from: artworks.map(\.characters))
+    }
+
+    private func countedStrings(from groups: [[String]]) -> [(name: String, count: Int)] {
         var counts: [String: Int] = [:]
-        for artwork in artworks {
-            for tag in Set(artwork.tags) where !tag.isEmpty {
-                counts[tag, default: 0] += 1
+        for group in groups {
+            for item in Set(group) where !item.isEmpty {
+                counts[item, default: 0] += 1
             }
         }
         return counts
@@ -128,6 +136,8 @@ public final class LibraryStore {
                 return artwork.pages.count > 1
             case .tag(let tag):
                 return artwork.tags.contains(tag)
+            case .character(let character):
+                return artwork.characters.contains(character)
             case .artist(let artist):
                 return artwork.artist == artist
             case .series(let series):
@@ -178,6 +188,7 @@ public final class LibraryStore {
         artist: String,
         workKind: WorkKind,
         sourceSeries: String,
+        characters: [String] = [],
         tags: [String],
         sourceLinks: [SourceLink],
         note: String = ""
@@ -200,7 +211,8 @@ public final class LibraryStore {
             artist: artist.trimmingCharacters(in: .whitespacesAndNewlines),
             workKind: workKind,
             sourceSeries: workKind == .derivative ? sourceSeries.trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            tags: normalizeTags(tags),
+            characters: normalizeStringList(characters),
+            tags: normalizeStringList(tags),
             sourceLinks: sourceLinks.filter { !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
             pages: pages,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -220,6 +232,7 @@ public final class LibraryStore {
         artist: String,
         workKind: WorkKind,
         sourceSeries: String,
+        characters: [String] = [],
         tags: [String],
         sourceLinks: [SourceLink]
     ) throws -> [Artwork] {
@@ -232,6 +245,7 @@ public final class LibraryStore {
                 artist: artist,
                 workKind: workKind,
                 sourceSeries: sourceSeries,
+                characters: characters,
                 tags: tags,
                 sourceLinks: sourceLinks
             )
@@ -243,7 +257,8 @@ public final class LibraryStore {
     public func updateArtwork(_ updated: Artwork) {
         guard let index = artworks.firstIndex(where: { $0.id == updated.id }) else { return }
         var copy = updated
-        copy.tags = normalizeTags(copy.tags)
+        copy.characters = normalizeStringList(copy.characters)
+        copy.tags = normalizeStringList(copy.tags)
         if copy.workKind == .original {
             copy.sourceSeries = ""
         }
@@ -260,18 +275,34 @@ public final class LibraryStore {
     }
 
     public func addTag(_ tag: String, to artworkID: UUID) {
-        let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        appendString(tag, to: artworkID, keyPath: \.tags)
+    }
+
+    public func removeTag(_ tag: String, from artworkID: UUID) {
+        removeString(tag, from: artworkID, keyPath: \.tags)
+    }
+
+    public func addCharacter(_ character: String, to artworkID: UUID) {
+        appendString(character, to: artworkID, keyPath: \.characters)
+    }
+
+    public func removeCharacter(_ character: String, from artworkID: UUID) {
+        removeString(character, from: artworkID, keyPath: \.characters)
+    }
+
+    private func appendString(_ value: String, to artworkID: UUID, keyPath: WritableKeyPath<Artwork, [String]>) {
+        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
-        if !artworks[index].tags.contains(cleaned) {
-            artworks[index].tags.append(cleaned)
+        if !artworks[index][keyPath: keyPath].contains(cleaned) {
+            artworks[index][keyPath: keyPath].append(cleaned)
             artworks[index].updatedAt = Date()
             save()
         }
     }
 
-    public func removeTag(_ tag: String, from artworkID: UUID) {
+    private func removeString(_ value: String, from artworkID: UUID, keyPath: WritableKeyPath<Artwork, [String]>) {
         guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
-        artworks[index].tags.removeAll { $0 == tag }
+        artworks[index][keyPath: keyPath].removeAll { $0 == value }
         artworks[index].updatedAt = Date()
         save()
     }
@@ -514,10 +545,10 @@ public final class LibraryStore {
 
     // MARK: - Private Utilities
 
-    private func normalizeTags(_ tags: [String]) -> [String] {
+    private func normalizeStringList(_ items: [String]) -> [String] {
         var seen: Set<String> = []
         var result: [String] = []
-        for raw in tags {
+        for raw in items {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
             seen.insert(trimmed)
