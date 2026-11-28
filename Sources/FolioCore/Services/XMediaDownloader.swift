@@ -268,7 +268,7 @@ public struct XMediaDownloader: Sendable {
         let author = tweet["author"] as? [String: Any]
         let authorName = (author?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let screenName = (author?["screen_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let artist = !authorName.isEmpty ? authorName : (screenName.isEmpty ? "" : "@\(screenName)")
+        let artist = formatArtistHandle(screenName: screenName, fallbackName: authorName)
 
         let rawText = (tweet["text"] as? String) ?? ""
         let canonical = (tweet["url"] as? String) ?? fallbackURL
@@ -312,7 +312,7 @@ public struct XMediaDownloader: Sendable {
 
         let userName = (root["user_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let screenName = (root["user_screen_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let artist = !userName.isEmpty ? userName : (screenName.isEmpty ? "" : "@\(screenName)")
+        let artist = formatArtistHandle(screenName: screenName, fallbackName: userName)
 
         let rawText = (root["text"] as? String) ?? ""
         let tweetURL = (root["tweetURL"] as? String)?
@@ -347,6 +347,14 @@ public struct XMediaDownloader: Sendable {
             canonicalURL: tweetURL,
             note: rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         )
+    }
+
+    private static func formatArtistHandle(screenName: String, fallbackName: String) -> String {
+        let cleanedHandle = screenName.trimmingCharacters(in: CharacterSet(charactersIn: "@ \t\n\r"))
+        if !cleanedHandle.isEmpty {
+            return "@\(cleanedHandle)"
+        }
+        return fallbackName
     }
 
     private static func buildSuggestedTitle(from rawText: String, fallback: String) -> String {

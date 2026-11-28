@@ -181,7 +181,7 @@ struct FolioVerifyMain {
         """.data(using: .utf8)!
         let parsedFx = XMediaDownloader.parseFxTwitterJSON(fxJSON, fallbackURL: "https://x.com/artist_test/status/999", statusID: "999")
         try check(parsedFx?.mediaURLs.count == 2, "Expected 2 photos from fxtwitter JSON")
-        try check(parsedFx?.artist == "絵師A", "Expected artist name from fxtwitter JSON")
+        try check(parsedFx?.artist == "@artist_test", "Expected @handle artist from fxtwitter JSON")
         try check(parsedFx?.suggestedTitle == "新作イラストです", "Expected stripped title from fxtwitter JSON")
 
         let vxJSON = """
@@ -198,6 +198,7 @@ struct FolioVerifyMain {
         """.data(using: .utf8)!
         let parsedVx = XMediaDownloader.parseVxTwitterJSON(vxJSON, fallbackURL: "https://x.com/artist_b/status/888", statusID: "888")
         try check(parsedVx?.mediaURLs.count == 1, "Expected 1 photo from vxtwitter JSON")
+        try check(parsedVx?.artist == "@artist_b", "Expected @handle artist from vxtwitter JSON")
         try check(parsedVx?.canonicalURL == "https://x.com/artist_b/status/888", "Expected canonical x.com URL")
 
         print("[PASS] XMediaDownloader parsing and metadata extraction")
