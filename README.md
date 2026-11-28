@@ -1,5 +1,8 @@
 # Folio
 
+[![Folio-Android](https://img.shields.io/badge/Android-Folio--Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/burugou05-wq/Folio-Android)
+[![Folio-Windows](https://img.shields.io/badge/Windows-Folio--Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/burugou05-wq/Folio-Windows)
+
 macOS 26 向けの軽量なイラスト管理アプリです。Swift / SwiftUI で作成しており、Liquid Glass を取り入れたシンプルな画面構成になっています。
 
 ![作品ビュー（2ペイン表示）](docs/screenshots/viewer.png)
@@ -16,7 +19,8 @@ macOS 26 向けの軽量なイラスト管理アプリです。Swift / SwiftUI �
 
 ## クロスプラットフォーム対応・仕様書
 
-- **Android 版**: [burugou05-wq/Folio-Android](https://github.com/burugou05-wq/Folio-Android)（Google Drive 経由で macOS 版と双方向同期可能）
+- **Android 版**: [burugou05-wq/Folio-Android](https://github.com/burugou05-wq/Folio-Android)（Google Drive 経由で macOS / Windows 版と双方向同期可能）
+- **Windows 版**: [burugou05-wq/Folio-Windows](https://github.com/burugou05-wq/Folio-Windows)（Google Drive 経由で macOS / Android 版と双方向同期可能）
 - [Google Drive 同期仕様書](docs/google-drive-sync-spec.md)
 - [Android アプリ仕様書](docs/android-app-spec.md)
 
