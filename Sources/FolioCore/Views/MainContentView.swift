@@ -61,6 +61,9 @@ public struct MainContentView: View {
         .sheet(isPresented: $store.isImportSheetPresented) {
             ImportArtworkSheet(store: store)
         }
+        .sheet(isPresented: $store.isXLinkSheetPresented) {
+            XLinkImportSheet(store: store)
+        }
         .alert(
             "エラー",
             isPresented: Binding(
@@ -130,6 +133,13 @@ public struct MainContentView: View {
                 }
                 .help("並び替え・インデックス")
             }
+
+            Button {
+                store.presentXLinkImport()
+            } label: {
+                Label("Xリンクから追加", systemImage: "link.badge.plus")
+            }
+            .help("Xの投稿・画像リンクから追加 (Cmd+L)")
 
             Button {
                 store.presentImportPanel()

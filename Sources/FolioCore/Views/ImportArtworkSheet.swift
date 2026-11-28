@@ -170,8 +170,22 @@ public struct ImportArtworkSheet: View {
         .frame(width: 560, height: 640)
         .onAppear {
             urls = store.pendingImportURLs
-            if title.isEmpty, let first = urls.first {
+            if !store.pendingImportTitle.isEmpty {
+                title = store.pendingImportTitle
+            } else if title.isEmpty, let first = urls.first {
                 title = first.deletingPathExtension().lastPathComponent
+            }
+            if artist.isEmpty {
+                artist = store.pendingImportArtist
+            }
+            if sourceURLText.isEmpty {
+                sourceURLText = store.pendingImportSourceURL
+            }
+            if sourceLabelText.isEmpty {
+                sourceLabelText = store.pendingImportSourceLabel
+            }
+            if note.isEmpty {
+                note = store.pendingImportNote
             }
         }
     }
@@ -243,7 +257,7 @@ public struct ImportArtworkSheet: View {
     private var footerBar: some View {
         HStack {
             Button("キャンセル") {
-                store.pendingImportURLs = []
+                store.clearPendingImport()
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
@@ -309,7 +323,7 @@ public struct ImportArtworkSheet: View {
                     sourceLinks: links
                 )
             }
-            store.pendingImportURLs = []
+            store.clearPendingImport()
             dismiss()
         } catch {
             errorMessage = "登録に失敗しました: \(error.localizedDescription)"

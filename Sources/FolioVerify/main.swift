@@ -149,6 +149,65 @@ struct FolioVerifyMain {
         try check(aiColor.first?.id == nightArtwork.id, "Expected AI color search match for 青い")
 
         print("[PASS] Visual indexing and AI semantic search")
+
+        // 4. XMediaDownloader URL classification, orig normalization, and JSON parsing
+        let postURL = try XCTOrRequire(URL(string: "https://x.com/artist_test/status/123456789012345/photo/1?s=20"))
+        let postKind = XMediaDownloader.classify(postURL)
+        try check(
+            postKind == .post(screenName: "artist_test", statusID: "123456789012345", canonicalURL: "https://x.com/artist_test/status/123456789012345"),
+            "Expected X post classification"
+        )
+
+        let mediaURL = try XCTOrRequire(URL(string: "https://pbs.twimg.com/media/AbCdEfG?format=jpg&name=small"))
+        try check(XMediaDownloader.classify(mediaURL) == .directMedia(mediaURL), "Expected direct media classification")
+        let candidates = XMediaDownloader.preferredOriginalMediaCandidates(for: mediaURL)
+        try check(candidates.first?.absoluteString.contains("name=orig") == true, "Expected name=orig first candidate")
+
+        let fxJSON = """
+        {
+          "code": 200,
+          "tweet": {
+            "url": "https://x.com/artist_test/status/999",
+            "text": "新作イラストです\\nhttps://t.co/xyz",
+            "author": { "name": "絵師A", "screen_name": "artist_test" },
+            "media": {
+              "photos": [
+                { "url": "https://pbs.twimg.com/media/Img1.jpg" },
+                { "url": "https://pbs.twimg.com/media/Img2.png" }
+              ]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let parsedFx = XMediaDownloader.parseFxTwitterJSON(fxJSON, fallbackURL: "https://x.com/artist_test/status/999", statusID: "999")
+        try check(parsedFx?.mediaURLs.count == 2, "Expected 2 photos from fxtwitter JSON")
+        try check(parsedFx?.artist == "絵師A", "Expected artist name from fxtwitter JSON")
+        try check(parsedFx?.suggestedTitle == "新作イラストです", "Expected stripped title from fxtwitter JSON")
+
+        let vxJSON = """
+        {
+          "tweetID": "888",
+          "tweetURL": "https://twitter.com/artist_b/status/888",
+          "text": "落書き",
+          "user_name": "絵師B",
+          "user_screen_name": "artist_b",
+          "media_extended": [
+            { "type": "image", "url": "https://pbs.twimg.com/media/VxImg1.jpg" }
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedVx = XMediaDownloader.parseVxTwitterJSON(vxJSON, fallbackURL: "https://x.com/artist_b/status/888", statusID: "888")
+        try check(parsedVx?.mediaURLs.count == 1, "Expected 1 photo from vxtwitter JSON")
+        try check(parsedVx?.canonicalURL == "https://x.com/artist_b/status/888", "Expected canonical x.com URL")
+
+        print("[PASS] XMediaDownloader parsing and metadata extraction")
         print("All FolioVerify checks passed.")
+    }
+
+    private static func XCTOrRequire<T>(_ value: T?) throws -> T {
+        guard let value else {
+            throw NSError(domain: "FolioVerify", code: 99, userInfo: [NSLocalizedDescriptionKey: "Unexpected nil value"])
+        }
+        return value
     }
 }

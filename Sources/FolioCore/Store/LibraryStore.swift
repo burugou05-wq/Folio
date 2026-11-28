@@ -14,7 +14,14 @@ public final class LibraryStore {
     public var similarityAnchorID: UUID?
 
     public var pendingImportURLs: [URL] = []
+    public var pendingImportTitle: String = ""
+    public var pendingImportArtist: String = ""
+    public var pendingImportSourceURL: String = ""
+    public var pendingImportSourceLabel: String = ""
+    public var pendingImportNote: String = ""
+    public var pendingStagingDirectory: URL?
     public var isImportSheetPresented: Bool = false
+    public var isXLinkSheetPresented: Bool = false
     public var isIndexingInBackground: Bool = false
     public var lastErrorMessage: String?
 
@@ -370,15 +377,46 @@ public final class LibraryStore {
         if panel.runModal() == .OK {
             let expanded = expandImageURLs(from: panel.urls)
             if !expanded.isEmpty {
+                clearPendingImport()
                 pendingImportURLs = expanded
                 isImportSheetPresented = true
             }
         }
     }
 
+    public func presentXLinkImport() {
+        isXLinkSheetPresented = true
+    }
+
+    public func presentImport(from downloadResult: XDownloadResult) {
+        clearPendingImport()
+        pendingImportURLs = downloadResult.imageURLs
+        pendingImportTitle = downloadResult.suggestedTitle
+        pendingImportArtist = downloadResult.suggestedArtist
+        pendingImportSourceURL = downloadResult.sourceLink?.urlString ?? ""
+        pendingImportSourceLabel = downloadResult.sourceLink?.label ?? ""
+        pendingImportNote = downloadResult.note
+        pendingStagingDirectory = downloadResult.stagingDirectory
+        isImportSheetPresented = true
+    }
+
+    public func clearPendingImport() {
+        if let dir = pendingStagingDirectory {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        pendingStagingDirectory = nil
+        pendingImportURLs = []
+        pendingImportTitle = ""
+        pendingImportArtist = ""
+        pendingImportSourceURL = ""
+        pendingImportSourceLabel = ""
+        pendingImportNote = ""
+    }
+
     public func handleDroppedURLs(_ urls: [URL]) {
         let expanded = expandImageURLs(from: urls)
         guard !expanded.isEmpty else { return }
+        clearPendingImport()
         pendingImportURLs = expanded
         isImportSheetPresented = true
     }

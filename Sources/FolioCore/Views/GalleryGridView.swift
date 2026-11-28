@@ -92,10 +92,17 @@ public struct GalleryGridView: View {
         } description: {
             Text("画像ファイルやフォルダをここにドラッグ＆ドロップするか、ツールバーの「追加」からイラストを登録できます。複数枚の画像を1つの作品としてまとめることも可能です。")
         } actions: {
-            Button("画像を追加") {
-                store.presentImportPanel()
+            HStack(spacing: 10) {
+                Button("画像を追加") {
+                    store.presentImportPanel()
+                }
+                .buttonStyle(.glassProminent)
+
+                Button("Xのリンクから追加") {
+                    store.presentXLinkImport()
+                }
+                .buttonStyle(.glass)
             }
-            .buttonStyle(.glassProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
