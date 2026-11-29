@@ -75,9 +75,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.7</string>
+    <string>1.1.8</string>
     <key>CFBundleVersion</key>
-    <string>15</string>
+    <string>16</string>
     <key>FolioGoogleClientID</key>
     <string>${FOLIO_GOOGLE_CLIENT_ID}</string>
     <key>FolioGoogleClientSecret</key>
