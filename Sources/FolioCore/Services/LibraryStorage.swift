@@ -43,6 +43,10 @@ public struct LibraryStorage: Sendable {
         rootURL.appendingPathComponent("sync-config.json", isDirectory: false)
     }
 
+    public var pixivSessionURL: URL {
+        rootURL.appendingPathComponent("pixiv-session.json", isDirectory: false)
+    }
+
     public var artworksDirectoryURL: URL {
         rootURL.appendingPathComponent("Artworks", isDirectory: true)
     }
@@ -185,6 +189,28 @@ public struct LibraryStorage: Sendable {
 
     public func clearAuthTokens() {
         try? FileManager.default.removeItem(at: authTokensURL)
+    }
+
+    public func loadPixivSession() -> PixivSession? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: pixivSessionURL.path),
+              let data = try? Data(contentsOf: pixivSessionURL) else {
+            return nil
+        }
+        let decoder = FolioDateCodec.makeSyncDecoder()
+        return try? decoder.decode(PixivSession.self, from: data)
+    }
+
+    public func savePixivSession(_ session: PixivSession) throws {
+        try ensureDirectories()
+        let encoder = FolioDateCodec.makeSyncEncoder()
+        let data = try encoder.encode(session)
+        try data.write(to: pixivSessionURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pixivSessionURL.path)
+    }
+
+    public func clearPixivSession() {
+        try? FileManager.default.removeItem(at: pixivSessionURL)
     }
 
     public static func bundledDefaultSyncConfig() -> GoogleSyncConfig {

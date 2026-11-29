@@ -9,6 +9,8 @@ public struct XLinkImportSheet: View {
     @State private var quickAddWithoutEditing = false
     @State private var isDownloading = false
     @State private var errorMessage: String?
+    @State private var showLoginHintButton = false
+    @State private var isPixivLoginPresented = false
     @State private var activeTask: Task<Void, Never>?
 
     private let downloader = XMediaDownloader()
@@ -74,6 +76,8 @@ public struct XLinkImportSheet: View {
                 Toggle("取得後、詳細編集画面を開かずそのままライブラリに追加", isOn: $quickAddWithoutEditing)
                     .font(.callout)
 
+                pixivAccountBar
+
                 if isDownloading {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -85,9 +89,18 @@ public struct XLinkImportSheet: View {
                 }
 
                 if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        if showLoginHintButton {
+                            Button("pixiv にログインして再試行") {
+                                isPixivLoginPresented = true
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
+                    }
                 }
             }
             .padding(20)
@@ -116,6 +129,12 @@ public struct XLinkImportSheet: View {
             .padding(.vertical, 12)
         }
         .frame(width: 520)
+        .sheet(isPresented: $isPixivLoginPresented) {
+            PixivLoginSheet(authService: store.pixivAuthService) {
+                errorMessage = nil
+                showLoginHintButton = false
+            }
+        }
         .onAppear {
             if inputText.isEmpty,
                let clip = NSPasteboard.general.string(forType: .string),
@@ -123,6 +142,44 @@ public struct XLinkImportSheet: View {
                 inputText = clip.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
+    }
+
+    private var pixivAccountBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: store.pixivAuthService.isSignedIn ? "checkmark.circle.fill" : "person.crop.circle")
+                .foregroundStyle(store.pixivAuthService.isSignedIn ? .green : .secondary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(store.pixivAuthService.isSignedIn
+                     ? "pixiv 連携中（\(store.pixivAuthService.displayAccountLabel)）"
+                     : "pixiv 未ログイン")
+                    .font(.caption.weight(.medium))
+                Text(store.pixivAuthService.isSignedIn
+                     ? "アカウント設定に応じた公開・R-18作品を取得できます"
+                     : "R-18・ログイン必須の pixiv 作品を取得するにはログインが必要です")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if store.pixivAuthService.isSignedIn {
+                Button("ログアウト") {
+                    store.pixivAuthService.signOut()
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            } else {
+                Button("pixiv にログイン") {
+                    isPixivLoginPresented = true
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func pasteFromClipboard() {
@@ -137,12 +194,15 @@ public struct XLinkImportSheet: View {
         guard !query.isEmpty else { return }
 
         errorMessage = nil
+        showLoginHintButton = false
         isDownloading = true
+
+        let cookieHeader = store.pixivAuthService.cookieHeaderValue
 
         activeTask?.cancel()
         activeTask = Task {
             do {
-                let result = try await downloader.download(fromInput: query)
+                let result = try await downloader.download(fromInput: query, pixivCookieHeader: cookieHeader)
                 if Task.isCancelled {
                     try? FileManager.default.removeItem(at: result.stagingDirectory)
                     return
@@ -184,6 +244,11 @@ public struct XLinkImportSheet: View {
                 await MainActor.run {
                     isDownloading = false
                     activeTask = nil
+                    if case XDownloadError.pixivRestrictedOrLoginRequired = error {
+                        showLoginHintButton = true
+                    } else {
+                        showLoginHintButton = false
+                    }
                     errorMessage = error.localizedDescription
                 }
             }

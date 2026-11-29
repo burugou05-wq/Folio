@@ -45,6 +45,7 @@ public enum XDownloadError: LocalizedError, Sendable {
     case unsupportedURL
     case postNotFoundOrRestricted
     case pixivRestrictedOrLoginRequired
+    case pixivRestrictedWithAccountSettings
     case noImagesInPost
     case downloadFailed(String)
 
@@ -57,7 +58,9 @@ public enum XDownloadError: LocalizedError, Sendable {
         case .postNotFoundOrRestricted:
             return "投稿を取得できませんでした。非公開アカウント・年齢制限・削除済み、または一時的な通信エラーの可能性があります。"
         case .pixivRestrictedOrLoginRequired:
-            return "年齢制限（R-18等）またはログインが必要な pixiv 作品のため、未ログイン状態では画像を取得できません。"
+            return "年齢制限（R-18等）またはログインが必要な pixiv 作品のため、未ログイン状態では画像を取得できません。「pixiv にログイン」してからお試しください。"
+        case .pixivRestrictedWithAccountSettings:
+            return "この pixiv 作品は現在のアカウント設定（R-18 表示設定が OFF 等）または非公開・削除済みのため取得できません。"
         case .noImagesInPost:
             return "この投稿・作品にはダウンロードできる画像が含まれていませんでした。"
         case .downloadFailed(let detail):
@@ -207,7 +210,7 @@ public struct XMediaDownloader: Sendable {
 
     // MARK: - Download Execution
 
-    public func download(fromInput input: String) async throws -> XDownloadResult {
+    public func download(fromInput input: String, pixivCookieHeader: String? = nil) async throws -> XDownloadResult {
         let urls = Self.extractURLs(from: input)
         guard !urls.isEmpty else {
             throw XDownloadError.emptyInput
@@ -231,7 +234,11 @@ public struct XMediaDownloader: Sendable {
                 if case .pixivArtwork = $0.1 { return true }
                 return false
             }), case let .pixivArtwork(illustID, canonicalURL) = firstPixiv {
-                let pixivData = try await fetchPixivArtwork(illustID: illustID, canonicalURL: canonicalURL)
+                let pixivData = try await fetchPixivArtwork(
+                    illustID: illustID,
+                    canonicalURL: canonicalURL,
+                    cookieHeader: pixivCookieHeader
+                )
                 guard !pixivData.pageURLCandidates.isEmpty else {
                     throw XDownloadError.noImagesInPost
                 }
@@ -243,6 +250,7 @@ public struct XMediaDownloader: Sendable {
                         toDirectory: stagingDir,
                         index: index + 1,
                         referer: "https://www.pixiv.net/",
+                        cookieHeader: pixivCookieHeader,
                         filePrefix: "pixiv_\(illustID)"
                     )
                     downloadedFiles.append(saved)
@@ -303,6 +311,7 @@ public struct XMediaDownloader: Sendable {
                         toDirectory: stagingDir,
                         index: index + 1,
                         referer: "https://www.pixiv.net/",
+                        cookieHeader: pixivCookieHeader,
                         filePrefix: "pixiv_image"
                     )
                     downloadedFiles.append(saved)
@@ -508,21 +517,36 @@ public struct XMediaDownloader: Sendable {
         public let isRestricted: Bool
     }
 
-    private func fetchPixivArtwork(illustID: String, canonicalURL: String) async throws -> ResolvedPixivIllust {
+    private func fetchPixivArtwork(
+        illustID: String,
+        canonicalURL: String,
+        cookieHeader: String?
+    ) async throws -> ResolvedPixivIllust {
         guard let illustURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)") else {
             throw XDownloadError.unsupportedURL
         }
-        let data = try await fetchJSONData(from: illustURL, referer: "https://www.pixiv.net/")
+        let data = try await fetchJSONData(
+            from: illustURL,
+            referer: "https://www.pixiv.net/",
+            cookieHeader: cookieHeader
+        )
         guard let parsed = Self.parsePixivIllustJSON(data, illustID: illustID, canonicalURL: canonicalURL) else {
             throw XDownloadError.postNotFoundOrRestricted
         }
         if parsed.isRestricted {
+            if let cookieHeader, !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw XDownloadError.pixivRestrictedWithAccountSettings
+            }
             throw XDownloadError.pixivRestrictedOrLoginRequired
         }
 
         if parsed.pageCount > 1,
            let pagesURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)/pages"),
-           let pagesData = try? await fetchJSONData(from: pagesURL, referer: canonicalURL) {
+           let pagesData = try? await fetchJSONData(
+               from: pagesURL,
+               referer: canonicalURL,
+               cookieHeader: cookieHeader
+           ) {
             let pageCandidates = Self.parsePixivPagesJSON(pagesData)
             if !pageCandidates.isEmpty {
                 return ResolvedPixivIllust(
@@ -644,17 +668,20 @@ public struct XMediaDownloader: Sendable {
 
     // MARK: - HTTP Fetch Helpers
 
-    private func fetchJSONData(from url: URL, referer: String? = nil) async throws -> Data {
+    private func fetchJSONData(from url: URL, referer: String? = nil, cookieHeader: String? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         if referer != nil {
             request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         } else {
-            request.setValue("Folio/1.1.3", forHTTPHeaderField: "User-Agent")
+            request.setValue("Folio/1.1.4", forHTTPHeaderField: "User-Agent")
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let referer {
             request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if let cookieHeader, !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -669,6 +696,7 @@ public struct XMediaDownloader: Sendable {
         toDirectory dir: URL,
         index: Int,
         referer: String? = nil,
+        cookieHeader: String? = nil,
         filePrefix: String = "x_image"
     ) async throws -> URL {
         var lastError: String = "HTTPエラー"
@@ -679,11 +707,14 @@ public struct XMediaDownloader: Sendable {
             request.setValue(
                 referer != nil
                     ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-                    : "Folio/1.1.3",
+                    : "Folio/1.1.4",
                 forHTTPHeaderField: "User-Agent"
             )
             if let referer {
                 request.setValue(referer, forHTTPHeaderField: "Referer")
+            }
+            if let cookieHeader, !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
             }
 
             do {

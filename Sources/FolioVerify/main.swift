@@ -495,7 +495,48 @@ struct FolioVerifyMain {
         let parsedWithSums = AppUpdater.parseLatestReleaseJSON(releaseWithSumsJSON)
         try check(parsedWithSums?.checksumsDownloadURL?.absoluteString == "https://example.com/SHA256SUMS.txt", "Expected checksumsDownloadURL parsed")
 
-        print("[PASS] v1.1.3 helpers, pixiv parsing, SQLite cache, tone heuristics, and SHA-256 checks")
+        // Verify PixivAuthService session detection, normalization, persistence, and sign-out
+        let pixivStorage1 = LibraryStorage(rootURL: root.appendingPathComponent("PixivAuthStore", isDirectory: true))
+        let pixivAuth1 = await MainActor.run { PixivAuthService(storage: pixivStorage1) }
+        try await MainActor.run {
+            try check(!pixivAuth1.isSignedIn, "Expected signed out initially")
+            try check(!PixivAuthService.isAuthenticatedSessionID("33ce8289d7deb2dbf422a07a094f5c95"), "Expected anonymous PHPSESSID rejected")
+            try check(PixivAuthService.isAuthenticatedSessionID("12345678_abcDEF123"), "Expected authenticated PHPSESSID accepted")
+            try check(PixivAuthService.extractUserID(fromSessionID: "PHPSESSID=12345678_abcDEF123; path=/") == "12345678", "Expected userID extracted from PHPSESSID=")
+        }
+        let pixivCookie = HTTPCookie(properties: [
+            .domain: ".pixiv.net",
+            .path: "/",
+            .name: "PHPSESSID",
+            .value: "98765432_tokentest",
+            .secure: "TRUE"
+        ])!
+        let nonPixivCookie = HTTPCookie(properties: [
+            .domain: ".example.com",
+            .path: "/",
+            .name: "PHPSESSID",
+            .value: "111_bad",
+            .secure: "TRUE"
+        ])!
+        let savedFromCookies = try await pixivAuth1.saveFromHTTPCookies([nonPixivCookie, pixivCookie])
+        try await MainActor.run {
+            try check(savedFromCookies && pixivAuth1.isSignedIn, "Expected cookie capture to succeed for pixiv.net")
+            try check(pixivAuth1.session?.userID == "98765432", "Expected userID 98765432 extracted from cookie")
+        }
+        try await MainActor.run {
+            let pixivStorage = LibraryStorage(rootURL: root.appendingPathComponent("PixivAuthStore2", isDirectory: true))
+            let manualSession = PixivSession(phpSessionID: "55555_testtoken", cookieHeader: "PHPSESSID=55555_testtoken", userID: "55555", userName: "絵師Test")
+            try pixivStorage.savePixivSession(manualSession)
+
+            let reloadedAuth = PixivAuthService(storage: pixivStorage)
+            try check(reloadedAuth.isSignedIn && reloadedAuth.cookieHeaderValue == "PHPSESSID=55555_testtoken", "Expected persisted pixiv session reloaded")
+            try check(reloadedAuth.displayAccountLabel == "絵師Test", "Expected displayAccountLabel")
+
+            reloadedAuth.signOut()
+            try check(!reloadedAuth.isSignedIn && pixivStorage.loadPixivSession() == nil, "Expected signOut clears pixiv session")
+        }
+
+        print("[PASS] v1.1.3/v1.1.4 helpers, pixiv parsing & auth, SQLite cache, tone heuristics, and SHA-256 checks")
 
         let portable = PortableArtwork(artwork: legacyArt)
         try check(portable.pages.first?.relativePath == "Artworks/\(legacyArtID.uuidString)/page1.png", "Expected backslash normalized to forward slash")

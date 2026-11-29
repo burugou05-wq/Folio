@@ -50,6 +50,7 @@ public final class LibraryStore {
 
     public let storage: LibraryStorage
     public let authService: GoogleAuthService
+    public let pixivAuthService: PixivAuthService
     public private(set) var syncState: SyncState
     public private(set) var syncStatus: SyncStatus = .idle
 
@@ -67,6 +68,7 @@ public final class LibraryStore {
         self.storage = storage
         self.customDriveTransport = driveTransport
         self.authService = GoogleAuthService(storage: storage)
+        self.pixivAuthService = PixivAuthService(storage: storage)
         self.syncState = storage.loadSyncState()
         load()
     }
