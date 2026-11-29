@@ -244,33 +244,45 @@ public final class GoogleAuthService {
     }
 
     private func postTokenRequest(parameters: [(String, String)]) async throws -> GoogleAuthTokens {
-        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
-        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Self.formURLEncoded(parameters).data(using: .utf8)
+        let maxAttempts = 2
+        var lastError: Error?
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw GoogleAuthError.tokenExchangeFailed("無効なレスポンスです")
-        }
+        for attempt in 1...maxAttempts {
+            var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 30
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Self.formURLEncoded(parameters).data(using: .utf8)
 
-        if !(200...299).contains(http.statusCode) {
-            if let err = try? JSONDecoder().decode(OAuthErrorResponse.self, from: data) {
-                let detail = err.error_description ?? err.error
-                throw GoogleAuthError.tokenExchangeFailed("\(err.error): \(detail)")
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw GoogleAuthError.tokenExchangeFailed("無効なレスポンスです")
+                }
+
+                if !(200...299).contains(http.statusCode) {
+                    if let err = try? JSONDecoder().decode(OAuthErrorResponse.self, from: data) {
+                        let detail = err.error_description ?? err.error
+                        throw GoogleAuthError.tokenExchangeFailed("\(err.error): \(detail)")
+                    }
+                    throw GoogleAuthError.tokenExchangeFailed("HTTP \(http.statusCode)")
+                }
+
+                let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
+                return GoogleAuthTokens(
+                    accessToken: decoded.access_token,
+                    refreshToken: decoded.refresh_token,
+                    expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in)),
+                    tokenType: decoded.token_type ?? "Bearer",
+                    scope: decoded.scope
+                )
+            } catch let urlError as URLError where urlError.code == .networkConnectionLost && attempt < maxAttempts {
+                lastError = urlError
+                try? await Task.sleep(for: .milliseconds(350))
             }
-            throw GoogleAuthError.tokenExchangeFailed("HTTP \(http.statusCode)")
         }
 
-        let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
-        return GoogleAuthTokens(
-            accessToken: decoded.access_token,
-            refreshToken: decoded.refresh_token,
-            expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in)),
-            tokenType: decoded.token_type ?? "Bearer",
-            scope: decoded.scope
-        )
+        throw lastError ?? GoogleAuthError.tokenExchangeFailed("通信に失敗しました")
     }
 
     private func fetchUserInfo(accessToken: String) async throws -> UserInfoResponse {

@@ -19,17 +19,24 @@ public enum SyncErrorFormatter {
         }
 
         if let urlError = extractURLError(from: error) {
+            let code = urlError.errorCode
             switch urlError.code {
             case .timedOut:
-                return "Google サーバーとの通信がタイムアウトしました。通信環境を確認してからもう一度お試しください。"
-            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-                return "ネットワークに接続できないか、Google サーバーへ到達できませんでした。インターネット接続を確認してからもう一度お試しください。"
+                return "Google サーバーとの通信がタイムアウトしました (エラー \(code))。通信環境を確認してからもう一度お試しください。"
+            case .networkConnectionLost:
+                return "Google サーバーとの通信が途中で切断されました (エラー \(code))。もう一度同期をお試しください。"
+            case .notConnectedToInternet:
+                return "インターネットに接続されていません (エラー \(code))。Wi-Fi 等のネットワーク接続を確認してからもう一度お試しください。"
+            case .cannotFindHost, .dnsLookupFailed:
+                return "Google サーバーのアドレスが見つかりませんでした (エラー \(code))。DNS やネットワーク接続を確認してからもう一度お試しください。"
+            case .cannotConnectToHost:
+                return "Google サーバーへ接続できませんでした (エラー \(code))。プロキシやファイアウォール設定・ネットワーク接続をご確認ください。"
             case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
-                return "安全な通信の確立に失敗しました。Mac の日時設定やネットワーク環境をご確認ください。"
+                return "安全な通信の確立に失敗しました (エラー \(code))。Mac の日時設定やネットワーク環境をご確認ください。"
             case .cancelled:
                 return "同期処理がキャンセルされました。"
             default:
-                break
+                return "Google サーバーとの通信エラーが発生しました (エラー \(code): \(urlError.localizedDescription))。"
             }
         }
 

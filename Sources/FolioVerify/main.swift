@@ -358,6 +358,8 @@ struct FolioVerifyMain {
 
         let formattedAuthErr = SyncErrorFormatter.format(GoogleDriveError.unauthorized)
         try check(formattedAuthErr.contains("再度サインイン"), "Expected Japanese formatted unauthorized message")
+        try check(SyncErrorFormatter.format(URLError(.networkConnectionLost)).contains("-1005"), "Expected -1005 code in connection lost message")
+        try check(SyncErrorFormatter.format(URLError(.notConnectedToInternet)).contains("-1009"), "Expected -1009 code in offline message")
 
         let swiper = ViewerGestureHelper.HorizontalSwipeAccumulator(threshold: 50)
         try check(swiper.feed(delta: 30, nowMs: 100) == 0 && swiper.feed(delta: 30, nowMs: 120) == 1, "Expected swipe accumulator page turn")

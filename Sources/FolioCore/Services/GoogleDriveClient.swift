@@ -116,13 +116,28 @@ public final class GoogleDriveClient: GoogleDriveTransport, Sendable {
 
     private let tokenProvider: @Sendable () async throws -> String
     private let session: URLSession
+    private let usesCustomSession: Bool
 
     public init(
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         tokenProvider: @escaping @Sendable () async throws -> String
     ) {
-        self.session = session
+        if let session {
+            self.session = session
+            self.usesCustomSession = true
+        } else {
+            self.session = Self.makeDriveSession()
+            self.usesCustomSession = false
+        }
         self.tokenProvider = tokenProvider
+    }
+
+    private static func makeDriveSession() -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 180
+        return URLSession(configuration: config)
     }
 
     public func ensureRootStructure(
@@ -389,28 +404,80 @@ public final class GoogleDriveClient: GoogleDriveTransport, Sendable {
         body: Data? = nil
     ) async throws -> Data {
         let token = try await tokenProvider()
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.timeoutInterval = 60
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let contentType {
-            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        }
-        request.httpBody = body
+        let maxAttempts = 3
+        var lastError: Error?
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw GoogleDriveError.invalidResponse
+        for attempt in 1...maxAttempts {
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.timeoutInterval = 120
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let contentType {
+                request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            }
+            request.httpBody = body
+
+            // Use a fresh ephemeral session on retries so a broken pooled HTTP/2 connection isn't reused
+            let activeSession: URLSession
+            let ephemeralSession: URLSession?
+            if attempt > 1 && !usesCustomSession {
+                let freshConfig = URLSessionConfiguration.ephemeral
+                freshConfig.waitsForConnectivity = true
+                freshConfig.timeoutIntervalForRequest = 60
+                freshConfig.timeoutIntervalForResource = 180
+                let fresh = URLSession(configuration: freshConfig)
+                activeSession = fresh
+                ephemeralSession = fresh
+            } else {
+                activeSession = session
+                ephemeralSession = nil
+            }
+            defer { ephemeralSession?.finishTasksAndInvalidate() }
+
+            do {
+                let (data, response) = try await activeSession.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw GoogleDriveError.invalidResponse
+                }
+                if http.statusCode == 401 {
+                    throw GoogleDriveError.unauthorized
+                }
+                if (http.statusCode == 429 || (500...504).contains(http.statusCode)) && attempt < maxAttempts {
+                    try? await Task.sleep(for: .milliseconds(attempt * 500))
+                    continue
+                }
+                guard (200...299).contains(http.statusCode) else {
+                    let message = (try? JSONDecoder().decode(DriveErrorEnvelope.self, from: data).error?.message)
+                        ?? String(data: data, encoding: .utf8)
+                        ?? "Unknown error"
+                    throw GoogleDriveError.apiError(statusCode: http.statusCode, message: message)
+                }
+                return data
+            } catch let urlError as URLError where Self.isTransientNetworkError(urlError) && attempt < maxAttempts {
+                lastError = urlError
+                try? await Task.sleep(for: .milliseconds(attempt * 400))
+            } catch {
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain,
+                   Self.isTransientNetworkError(URLError(URLError.Code(rawValue: nsErr.code))),
+                   attempt < maxAttempts {
+                    lastError = error
+                    try? await Task.sleep(for: .milliseconds(attempt * 400))
+                    continue
+                }
+                throw error
+            }
         }
-        if http.statusCode == 401 {
-            throw GoogleDriveError.unauthorized
+
+        throw lastError ?? GoogleDriveError.invalidResponse
+    }
+
+    private static func isTransientNetworkError(_ error: URLError) -> Bool {
+        switch error.code {
+        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet:
+            return true
+        default:
+            return false
         }
-        guard (200...299).contains(http.statusCode) else {
-            let message = (try? JSONDecoder().decode(DriveErrorEnvelope.self, from: data).error?.message)
-                ?? String(data: data, encoding: .utf8)
-                ?? "Unknown error"
-            throw GoogleDriveError.apiError(statusCode: http.statusCode, message: message)
-        }
-        return data
     }
 }
