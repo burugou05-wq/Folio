@@ -342,9 +342,160 @@ struct FolioVerifyMain {
 
         let migratedLoaded = try legacyVisionStorage.loadArtworks()
         try check(migratedLoaded.first?.visualAnalysis?.featurePrintData == Data([1, 2, 3, 4]), "Expected legacy visualAnalysis preserved after load")
-        try check(FileManager.default.fileExists(atPath: legacyVisionStorage.visionCacheURL.path), "Expected vision-cache.json created after migration")
+        try check(FileManager.default.fileExists(atPath: legacyVisionStorage.visionDatabaseURL.path), "Expected vision-cache.sqlite created after migration")
         let cleanedLibraryJSON = try String(contentsOf: legacyVisionStorage.metadataURL, encoding: .utf8)
         try check(!cleanedLibraryJSON.contains("featurePrintData"), "Expected library.json stripped of featurePrintData")
+
+        // Verify v1.1.3 helpers (SuggestionHelper, SyncErrorFormatter, ViewerGestureHelper, AppUpdater SHA-256)
+        let filteredSugs = SuggestionHelper.filterSuggestions(
+            candidates: ["風景", "青空", "星空", "夜景"],
+            query: SuggestionHelper.extractActiveQuery("海, 空"),
+            exclude: ["青空"],
+            limit: 4
+        )
+        try check(filteredSugs == ["星空"], "Expected dynamic suffix/contains suggestion match")
+        try check(SuggestionHelper.stripActiveQuery("海, 空") == "海, ", "Expected active query stripped")
+
+        let formattedAuthErr = SyncErrorFormatter.format(GoogleDriveError.unauthorized)
+        try check(formattedAuthErr.contains("再度サインイン"), "Expected Japanese formatted unauthorized message")
+
+        let swiper = ViewerGestureHelper.HorizontalSwipeAccumulator(threshold: 50)
+        try check(swiper.feed(delta: 30, nowMs: 100) == 0 && swiper.feed(delta: 30, nowMs: 120) == 1, "Expected swipe accumulator page turn")
+
+        let shaSample = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  Folio-v1.1.3-macOS-universal.dmg"
+        try check(
+            AppUpdater.parseSha256ForFile(shaSample, fileName: "Folio-v1.1.3-macOS-universal.dmg") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "Expected SHA-256 parsing from checksum line"
+        )
+        let pixivURL = try XCTOrRequire(URL(string: "https://www.pixiv.net/artworks/115000002"))
+        try check(
+            XMediaDownloader.classify(pixivURL) == .pixivArtwork(illustID: "115000002", canonicalURL: "https://www.pixiv.net/artworks/115000002"),
+            "Expected pixiv artwork URL classification"
+        )
+        let pixivEnURL = try XCTOrRequire(URL(string: "https://www.pixiv.net/en/artworks/115000002#1"))
+        let pixivLegacyURL = try XCTOrRequire(URL(string: "https://www.pixiv.net/member_illust.php?mode=medium&illust_id=115000002"))
+        let pixivShortURL = try XCTOrRequire(URL(string: "https://pixiv.net/i/115000002"))
+        let pximgURL = try XCTOrRequire(URL(string: "https://i.pximg.net/img-original/img/2024/01/08/18/19/27/115000002_p0.jpg"))
+        try check(XMediaDownloader.classify(pixivEnURL) == .pixivArtwork(illustID: "115000002", canonicalURL: "https://www.pixiv.net/artworks/115000002"), "Expected /en/artworks classification")
+        try check(XMediaDownloader.classify(pixivLegacyURL) == .pixivArtwork(illustID: "115000002", canonicalURL: "https://www.pixiv.net/artworks/115000002"), "Expected member_illust.php classification")
+        try check(XMediaDownloader.classify(pixivShortURL) == .pixivArtwork(illustID: "115000002", canonicalURL: "https://www.pixiv.net/artworks/115000002"), "Expected /i/ shortlink classification")
+        try check(XMediaDownloader.classify(pximgURL) == .pixivDirectMedia(pximgURL), "Expected pximg direct media classification")
+
+        let pixivSfwJSON = """
+        {
+          "error": false,
+          "body": {
+            "title": "青い夜空",
+            "description": "新作です<br />よろしくお願いします&amp;感想歓迎",
+            "userName": "絵師P",
+            "xRestrict": 0,
+            "pageCount": 2,
+            "urls": {
+              "regular": "https://i.pximg.net/img-master/p0_master1200.jpg",
+              "original": "https://i.pximg.net/img-original/p0.jpg"
+            },
+            "tags": {
+              "tags": [
+                { "tag": "オリジナル" },
+                { "tag": "夜空" },
+                { "tag": "風景" }
+              ]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let parsedPixiv = try XCTOrRequire(XMediaDownloader.parsePixivIllustJSON(
+            pixivSfwJSON,
+            illustID: "115000002",
+            canonicalURL: "https://www.pixiv.net/artworks/115000002"
+        ))
+        try check(!parsedPixiv.isRestricted && parsedPixiv.suggestedTitle == "青い夜空" && parsedPixiv.artist == "絵師P", "Expected pixiv SFW metadata")
+        try check(parsedPixiv.suggestedWorkKind == .original && parsedPixiv.suggestedTags == ["夜空", "風景"], "Expected pixiv tags & original workKind")
+        try check(parsedPixiv.note == "新作です\nよろしくお願いします&感想歓迎", "Expected stripped pixiv HTML note")
+
+        let pixivPagesJSON = """
+        {
+          "error": false,
+          "body": [
+            { "urls": { "original": "https://i.pximg.net/img-original/p0.jpg", "regular": "https://i.pximg.net/reg/p0.jpg" } },
+            { "urls": { "original": "https://i.pximg.net/img-original/p1.png", "regular": "https://i.pximg.net/reg/p1.jpg" } }
+          ]
+        }
+        """.data(using: .utf8)!
+        let pixivPages = XMediaDownloader.parsePixivPagesJSON(pixivPagesJSON)
+        try check(pixivPages.count == 2 && pixivPages[1].first?.absoluteString == "https://i.pximg.net/img-original/p1.png", "Expected 2 pixiv pages")
+
+        let pixivR18JSON = """
+        {
+          "error": false,
+          "body": {
+            "title": "Restricted",
+            "userName": "User",
+            "xRestrict": 1,
+            "pageCount": 1,
+            "urls": { "original": null, "regular": null }
+          }
+        }
+        """.data(using: .utf8)!
+        let parsedR18 = try XCTOrRequire(XMediaDownloader.parsePixivIllustJSON(
+            pixivR18JSON,
+            illustID: "999",
+            canonicalURL: "https://www.pixiv.net/artworks/999"
+        ))
+        try check(parsedR18.isRestricted, "Expected R-18 pixiv artwork marked restricted")
+
+        // Verify SQLite upsert, reload, and stale entry cleanup
+        let sqliteStore = SqliteCacheStore(dbPath: root.appendingPathComponent("unit-cache.sqlite").path)
+        let sqlID1 = UUID()
+        let sqlID2 = UUID()
+        try sqliteStore.upsertVisualAnalysis(
+            artworkID: sqlID1,
+            analysis: VisualAnalysis(labels: ["sky"], colorTags: ["青"], averageBrightness: 0.3, averageSaturation: 0.6, featurePrintData: Data([9, 8, 7]))
+        )
+        let loadedMap = try sqliteStore.loadAllVisualAnalyses()
+        try check(loadedMap[sqlID1.uuidString.uppercased()]?.featurePrintData == Data([9, 8, 7]), "Expected SQLite blob roundtrip")
+        try sqliteStore.syncVisualAnalyses(for: [Artwork(id: sqlID2, title: "Only2", visualAnalysis: VisualAnalysis(colorTags: ["桃"]))])
+        let syncedMap = try sqliteStore.loadAllVisualAnalyses()
+        try check(syncedMap[sqlID1.uuidString.uppercased()] == nil && syncedMap[sqlID2.uuidString.uppercased()]?.colorTags == ["桃"], "Expected SQLite sync cleanup")
+
+        // Verify SemanticSearchEngine tone heuristics & color fallback similarity
+        let pastelArt = Artwork(
+            title: "春の日差し",
+            visualAnalysis: VisualAnalysis(labels: ["flower"], colorTags: ["桃", "明るい"], averageBrightness: 0.82, averageSaturation: 0.24)
+        )
+        let pastelArt2 = Artwork(
+            title: "桜",
+            visualAnalysis: VisualAnalysis(labels: ["blossom"], colorTags: ["桃", "明るい"], averageBrightness: 0.78, averageSaturation: 0.28)
+        )
+        let pastelResults = engine.search(query: "パステル", in: [nightArtwork, pastelArt], mode: .ai)
+        try check(pastelResults.first?.id == pastelArt.id, "Expected pastel heuristic AI search match")
+        let fallbackSimilar = engine.findVisuallySimilar(to: pastelArt, in: [pastelArt, nightArtwork, pastelArt2])
+        try check(fallbackSimilar.first?.id == pastelArt2.id, "Expected color/tone fallback similarity match")
+
+        // Verify SHA256 computation & release JSON checksum asset parsing
+        let emptyFile = root.appendingPathComponent("empty.bin")
+        try Data().write(to: emptyFile)
+        try check(
+            try AppUpdater.computeSHA256Hex(for: emptyFile) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "Expected empty file SHA-256 digest"
+        )
+        let releaseWithSumsJSON = """
+        {
+          "tag_name": "v1.1.3",
+          "html_url": "https://github.com/burugou05-wq/Folio/releases/tag/v1.1.3",
+          "body": "pixiv対応",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            { "name": "Folio-v1.1.3-macOS-universal.dmg", "size": 2500000, "browser_download_url": "https://example.com/Folio.dmg" },
+            { "name": "SHA256SUMS.txt", "size": 120, "browser_download_url": "https://example.com/SHA256SUMS.txt" }
+          ]
+        }
+        """.data(using: .utf8)!
+        let parsedWithSums = AppUpdater.parseLatestReleaseJSON(releaseWithSumsJSON)
+        try check(parsedWithSums?.checksumsDownloadURL?.absoluteString == "https://example.com/SHA256SUMS.txt", "Expected checksumsDownloadURL parsed")
+
+        print("[PASS] v1.1.3 helpers, pixiv parsing, SQLite cache, tone heuristics, and SHA-256 checks")
 
         let portable = PortableArtwork(artwork: legacyArt)
         try check(portable.pages.first?.relativePath == "Artworks/\(legacyArtID.uuidString)/page1.png", "Expected backslash normalized to forward slash")

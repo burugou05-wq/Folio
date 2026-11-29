@@ -5,9 +5,7 @@ public struct MainContentView: View {
     @Bindable var store: LibraryStore
     @Bindable var updater: AppUpdater
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var isFullScreenPresentation: Bool = false
     @State private var previousColumnVisibility: NavigationSplitViewVisibility = .all
-    @State private var viewerSession = ViewerSessionState()
 
     public init(store: LibraryStore, updater: AppUpdater) {
         self.store = store
@@ -16,28 +14,31 @@ public struct MainContentView: View {
 
     public var body: some View {
         Group {
-            if isFullScreenPresentation, let artwork = store.selectedArtwork {
+            if store.isFullScreenPresentation, let artwork = store.selectedArtwork {
                 ArtworkDetailView(
                     store: store,
                     artwork: artwork,
-                    session: viewerSession,
-                    isFullScreenPresentation: $isFullScreenPresentation
+                    session: store.viewerSession,
+                    isFullScreenPresentation: $store.isFullScreenPresentation
                 )
             } else {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView(store: store)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
                 } detail: {
-                    Group {
+                    ZStack {
+                        GalleryGridView(store: store)
+                            .opacity(store.selectedArtwork == nil ? 1 : 0)
+                            .allowsHitTesting(store.selectedArtwork == nil)
+                            .accessibilityHidden(store.selectedArtwork != nil)
+
                         if let artwork = store.selectedArtwork {
                             ArtworkDetailView(
                                 store: store,
                                 artwork: artwork,
-                                session: viewerSession,
-                                isFullScreenPresentation: $isFullScreenPresentation
+                                session: store.viewerSession,
+                                isFullScreenPresentation: $store.isFullScreenPresentation
                             )
-                        } else {
-                            GalleryGridView(store: store)
                         }
                     }
                     .navigationTitle(navigationTitle)
@@ -56,12 +57,12 @@ public struct MainContentView: View {
             }
         }
         .onChange(of: store.selectedArtworkID) { _, newID in
-            if newID == nil && isFullScreenPresentation {
-                isFullScreenPresentation = false
+            if newID == nil && store.isFullScreenPresentation {
+                store.isFullScreenPresentation = false
             }
-            viewerSession.resetForNewArtwork()
+            store.viewerSession.resetForNewArtwork()
         }
-        .onChange(of: isFullScreenPresentation) { _, isFull in
+        .onChange(of: store.isFullScreenPresentation) { _, isFull in
             if isFull {
                 previousColumnVisibility = columnVisibility
                 columnVisibility = .detailOnly
@@ -70,8 +71,8 @@ public struct MainContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
-            if isFullScreenPresentation {
-                isFullScreenPresentation = false
+            if store.isFullScreenPresentation {
+                store.isFullScreenPresentation = false
             }
         }
         .sheet(
@@ -240,9 +241,9 @@ public struct MainContentView: View {
             Button {
                 store.presentXLinkImport()
             } label: {
-                Label("Xリンクから追加", systemImage: "link.badge.plus")
+                Label("Webリンクから追加", systemImage: "link.badge.plus")
             }
-            .help("Xの投稿・画像リンクから追加 (Cmd+L)")
+            .help("X / pixiv のリンクから追加 (Cmd+L)")
 
             Button {
                 store.presentImportPanel()

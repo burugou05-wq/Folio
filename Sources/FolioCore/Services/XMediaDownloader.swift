@@ -5,34 +5,61 @@ import UniformTypeIdentifiers
 public enum XLinkKind: Equatable, Sendable {
     case post(screenName: String?, statusID: String, canonicalURL: String)
     case directMedia(URL)
+    case pixivArtwork(illustID: String, canonicalURL: String)
+    case pixivDirectMedia(URL)
 }
 
 public struct XDownloadResult: Sendable {
     public let imageURLs: [URL]
     public let suggestedTitle: String
     public let suggestedArtist: String
+    public let suggestedWorkKind: WorkKind?
+    public let suggestedTags: [String]
     public let sourceLink: SourceLink?
     public let note: String
     public let stagingDirectory: URL
+
+    public init(
+        imageURLs: [URL],
+        suggestedTitle: String,
+        suggestedArtist: String,
+        suggestedWorkKind: WorkKind? = nil,
+        suggestedTags: [String] = [],
+        sourceLink: SourceLink?,
+        note: String,
+        stagingDirectory: URL
+    ) {
+        self.imageURLs = imageURLs
+        self.suggestedTitle = suggestedTitle
+        self.suggestedArtist = suggestedArtist
+        self.suggestedWorkKind = suggestedWorkKind
+        self.suggestedTags = suggestedTags
+        self.sourceLink = sourceLink
+        self.note = note
+        self.stagingDirectory = stagingDirectory
+    }
 }
 
 public enum XDownloadError: LocalizedError, Sendable {
     case emptyInput
     case unsupportedURL
     case postNotFoundOrRestricted
+    case pixivRestrictedOrLoginRequired
     case noImagesInPost
     case downloadFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "X の投稿 URL または画像 URL を入力してください。"
+            return "X または pixiv の投稿 URL・画像 URL を入力してください。"
         case .unsupportedURL:
-            return "対応していない URL です。x.com / twitter.com の投稿リンク、または pbs.twimg.com の画像リンクを入力してください。"
+            return "対応していない URL です。x.com / twitter.com / pixiv.net の作品リンク、または pbs.twimg.com / i.pximg.net の画像リンクを入力してください。"
         case .postNotFoundOrRestricted:
             return "投稿を取得できませんでした。非公開アカウント・年齢制限・削除済み、または一時的な通信エラーの可能性があります。"
+        case .pixivRestrictedOrLoginRequired:
+            return "年齢制限（R-18等）またはログインが必要な pixiv 作品のため、未ログイン状態では画像を取得できません。"
         case .noImagesInPost:
-            return "この投稿にはダウンロードできる画像が含まれていませんでした。"
+            return "この投稿・作品にはダウンロードできる画像が含まれていませんでした。"
         case .downloadFailed(let detail):
             return "画像のダウンロードに失敗しました: \(detail)"
         }
@@ -76,6 +103,36 @@ public struct XMediaDownloader: Sendable {
         if cleanHost == "pbs.twimg.com" || cleanHost.hasSuffix(".twimg.com") {
             if url.path.contains("/media/") || url.path.contains("/ext_tw_video_thumb/") {
                 return .directMedia(url)
+            }
+            return nil
+        }
+
+        if cleanHost == "i.pximg.net" || cleanHost.hasSuffix(".pximg.net") {
+            return .pixivDirectMedia(url)
+        }
+
+        if cleanHost == "pixiv.net" || cleanHost == "touch.pixiv.net" {
+            let segments = url.pathComponents.filter { $0 != "/" }
+            if let artworksIdx = segments.firstIndex(of: "artworks"), artworksIdx + 1 < segments.count {
+                let rawID = segments[artworksIdx + 1].prefix(while: { $0.isNumber })
+                if !rawID.isEmpty {
+                    let illustID = String(rawID)
+                    return .pixivArtwork(illustID: illustID, canonicalURL: "https://www.pixiv.net/artworks/\(illustID)")
+                }
+            }
+            if segments.first == "i", segments.count >= 2 {
+                let rawID = segments[1].prefix(while: { $0.isNumber })
+                if !rawID.isEmpty {
+                    let illustID = String(rawID)
+                    return .pixivArtwork(illustID: illustID, canonicalURL: "https://www.pixiv.net/artworks/\(illustID)")
+                }
+            }
+            if url.path.contains("member_illust.php"),
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let rawID = comps.queryItems?.first(where: { $0.name == "illust_id" })?.value?.prefix(while: { $0.isNumber }),
+               !rawID.isEmpty {
+                let illustID = String(rawID)
+                return .pixivArtwork(illustID: illustID, canonicalURL: "https://www.pixiv.net/artworks/\(illustID)")
             }
             return nil
         }
@@ -169,7 +226,41 @@ public struct XMediaDownloader: Sendable {
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
         do {
-            // If there's a post URL, resolve the post metadata & all images inside it
+            // 1. Pixiv artwork page URL
+            if let (_, firstPixiv) = classified.first(where: {
+                if case .pixivArtwork = $0.1 { return true }
+                return false
+            }), case let .pixivArtwork(illustID, canonicalURL) = firstPixiv {
+                let pixivData = try await fetchPixivArtwork(illustID: illustID, canonicalURL: canonicalURL)
+                guard !pixivData.pageURLCandidates.isEmpty else {
+                    throw XDownloadError.noImagesInPost
+                }
+
+                var downloadedFiles: [URL] = []
+                for (index, candidates) in pixivData.pageURLCandidates.enumerated() {
+                    let saved = try await downloadImage(
+                        candidates: candidates,
+                        toDirectory: stagingDir,
+                        index: index + 1,
+                        referer: "https://www.pixiv.net/",
+                        filePrefix: "pixiv_\(illustID)"
+                    )
+                    downloadedFiles.append(saved)
+                }
+
+                return XDownloadResult(
+                    imageURLs: downloadedFiles,
+                    suggestedTitle: pixivData.suggestedTitle,
+                    suggestedArtist: pixivData.artist,
+                    suggestedWorkKind: pixivData.suggestedWorkKind,
+                    suggestedTags: pixivData.suggestedTags,
+                    sourceLink: SourceLink(urlString: pixivData.canonicalURL, label: "pixiv"),
+                    note: pixivData.note,
+                    stagingDirectory: stagingDir
+                )
+            }
+
+            // 2. X post URL
             if let (_, firstKind) = classified.first(where: {
                 if case .post = $0.1 { return true }
                 return false
@@ -199,7 +290,35 @@ public struct XMediaDownloader: Sendable {
                 )
             }
 
-            // Otherwise, treat all classified items as direct pbs.twimg.com media links
+            // 3. Direct pximg.net image links
+            let pixivDirectURLs = classified.compactMap { item -> URL? in
+                if case .pixivDirectMedia(let mediaURL) = item.1 { return mediaURL }
+                return nil
+            }
+            if !pixivDirectURLs.isEmpty {
+                var downloadedFiles: [URL] = []
+                for (index, mediaURL) in pixivDirectURLs.enumerated() {
+                    let saved = try await downloadImage(
+                        candidates: [mediaURL],
+                        toDirectory: stagingDir,
+                        index: index + 1,
+                        referer: "https://www.pixiv.net/",
+                        filePrefix: "pixiv_image"
+                    )
+                    downloadedFiles.append(saved)
+                }
+
+                return XDownloadResult(
+                    imageURLs: downloadedFiles,
+                    suggestedTitle: downloadedFiles.first?.deletingPathExtension().lastPathComponent ?? "pixiv画像",
+                    suggestedArtist: "",
+                    sourceLink: SourceLink(urlString: pixivDirectURLs[0].absoluteString, label: "pixiv"),
+                    note: "",
+                    stagingDirectory: stagingDir
+                )
+            }
+
+            // 4. Direct pbs.twimg.com media links
             let directURLs = classified.compactMap { item -> URL? in
                 if case .directMedia(let mediaURL) = item.1 { return mediaURL }
                 return nil
@@ -375,13 +494,168 @@ public struct XMediaDownloader: Sendable {
         return firstLine
     }
 
+    // MARK: - Pixiv Metadata Resolution
+
+    public struct ResolvedPixivIllust: Sendable {
+        public let pageURLCandidates: [[URL]]
+        public let artist: String
+        public let suggestedTitle: String
+        public let suggestedWorkKind: WorkKind?
+        public let suggestedTags: [String]
+        public let canonicalURL: String
+        public let note: String
+        public let pageCount: Int
+        public let isRestricted: Bool
+    }
+
+    private func fetchPixivArtwork(illustID: String, canonicalURL: String) async throws -> ResolvedPixivIllust {
+        guard let illustURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)") else {
+            throw XDownloadError.unsupportedURL
+        }
+        let data = try await fetchJSONData(from: illustURL, referer: "https://www.pixiv.net/")
+        guard let parsed = Self.parsePixivIllustJSON(data, illustID: illustID, canonicalURL: canonicalURL) else {
+            throw XDownloadError.postNotFoundOrRestricted
+        }
+        if parsed.isRestricted {
+            throw XDownloadError.pixivRestrictedOrLoginRequired
+        }
+
+        if parsed.pageCount > 1,
+           let pagesURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)/pages"),
+           let pagesData = try? await fetchJSONData(from: pagesURL, referer: canonicalURL) {
+            let pageCandidates = Self.parsePixivPagesJSON(pagesData)
+            if !pageCandidates.isEmpty {
+                return ResolvedPixivIllust(
+                    pageURLCandidates: pageCandidates,
+                    artist: parsed.artist,
+                    suggestedTitle: parsed.suggestedTitle,
+                    suggestedWorkKind: parsed.suggestedWorkKind,
+                    suggestedTags: parsed.suggestedTags,
+                    canonicalURL: parsed.canonicalURL,
+                    note: parsed.note,
+                    pageCount: parsed.pageCount,
+                    isRestricted: false
+                )
+            }
+        }
+
+        if parsed.pageURLCandidates.isEmpty {
+            throw XDownloadError.noImagesInPost
+        }
+        return parsed
+    }
+
+    public static func parsePixivIllustJSON(_ data: Data, illustID: String, canonicalURL: String) -> ResolvedPixivIllust? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["error"] as? Bool) != true,
+              let body = root["body"] as? [String: Any] else {
+            return nil
+        }
+
+        let xRestrict = body["xRestrict"] as? Int ?? 0
+        let rawTitle = (body["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let userName = (body["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawDescription = (body["description"] as? String) ?? ""
+        let pageCount = body["pageCount"] as? Int ?? 1
+
+        var candidateURLs: [URL] = []
+        if let urls = body["urls"] as? [String: Any] {
+            if let orig = urls["original"] as? String, let origURL = URL(string: orig) {
+                candidateURLs.append(origURL)
+            }
+            if let reg = urls["regular"] as? String, let regURL = URL(string: reg), !candidateURLs.contains(regURL) {
+                candidateURLs.append(regURL)
+            }
+        }
+
+        let isRestricted = xRestrict != 0 || candidateURLs.isEmpty
+
+        var rawTags: [String] = []
+        if let tagsContainer = body["tags"] as? [String: Any],
+           let tagEntries = tagsContainer["tags"] as? [[String: Any]] {
+            for entry in tagEntries {
+                if let tag = (entry["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !tag.isEmpty {
+                    rawTags.append(tag)
+                }
+            }
+        }
+
+        let isOriginal = rawTags.contains { $0 == "オリジナル" || $0.lowercased() == "original" }
+        let filteredTags = rawTags.filter {
+            let lower = $0.lowercased()
+            return $0 != "オリジナル" && lower != "original" && lower != "r-18" && lower != "r-18g"
+        }
+
+        let cleanTitle = rawTitle.isEmpty ? "pixiv_\(illustID)" : rawTitle
+        let cleanNote = stripHTMLTags(rawDescription)
+
+        return ResolvedPixivIllust(
+            pageURLCandidates: candidateURLs.isEmpty ? [] : [candidateURLs],
+            artist: userName,
+            suggestedTitle: cleanTitle,
+            suggestedWorkKind: isOriginal ? .original : nil,
+            suggestedTags: Array(filteredTags.prefix(8)),
+            canonicalURL: canonicalURL,
+            note: cleanNote,
+            pageCount: pageCount,
+            isRestricted: isRestricted
+        )
+    }
+
+    public static func parsePixivPagesJSON(_ data: Data) -> [[URL]] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["error"] as? Bool) != true,
+              let pages = root["body"] as? [[String: Any]] else {
+            return []
+        }
+
+        var result: [[URL]] = []
+        for page in pages {
+            guard let urls = page["urls"] as? [String: Any] else { continue }
+            var candidates: [URL] = []
+            if let orig = urls["original"] as? String, let origURL = URL(string: orig) {
+                candidates.append(origURL)
+            }
+            if let reg = urls["regular"] as? String, let regURL = URL(string: reg), !candidates.contains(regURL) {
+                candidates.append(regURL)
+            }
+            if !candidates.isEmpty {
+                result.append(candidates)
+            }
+        }
+        return result
+    }
+
+    private static func stripHTMLTags(_ html: String) -> String {
+        guard !html.isEmpty else { return "" }
+        let withNewlines = html
+            .replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return withNewlines
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#039;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // MARK: - HTTP Fetch Helpers
 
-    private func fetchJSONData(from url: URL) async throws -> Data {
+    private func fetchJSONData(from url: URL, referer: String? = nil) async throws -> Data {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        request.setValue("Folio/1.0.1", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        if referer != nil {
+            request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        } else {
+            request.setValue("Folio/1.1.3", forHTTPHeaderField: "User-Agent")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let referer {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -390,13 +664,27 @@ public struct XMediaDownloader: Sendable {
         return data
     }
 
-    private func downloadImage(candidates: [URL], toDirectory dir: URL, index: Int) async throws -> URL {
+    private func downloadImage(
+        candidates: [URL],
+        toDirectory dir: URL,
+        index: Int,
+        referer: String? = nil,
+        filePrefix: String = "x_image"
+    ) async throws -> URL {
         var lastError: String = "HTTPエラー"
 
         for candidate in candidates {
             var request = URLRequest(url: candidate)
-            request.timeoutInterval = 20
-            request.setValue("Folio/1.0.1", forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 25
+            request.setValue(
+                referer != nil
+                    ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+                    : "Folio/1.1.3",
+                forHTTPHeaderField: "User-Agent"
+            )
+            if let referer {
+                request.setValue(referer, forHTTPHeaderField: "Referer")
+            }
 
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
@@ -409,7 +697,7 @@ public struct XMediaDownloader: Sendable {
                     continue
                 }
 
-                let fileURL = dir.appendingPathComponent(String(format: "x_image_%02d.%@", index, ext))
+                let fileURL = dir.appendingPathComponent(String(format: "\(filePrefix)_%02d.%@", index, ext))
                 try data.write(to: fileURL, options: [.atomic])
                 return fileURL
             } catch {

@@ -92,10 +92,32 @@ public struct UpdateSheet: View {
             }
 
         case .downloading:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("新しいバージョンの DMG をダウンロードしています...")
+                        .font(.callout)
+                    Spacer()
+                    if updater.downloadProgress > 0 {
+                        Text("\(Int((updater.downloadProgress * 100).rounded()))%")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if updater.downloadProgress > 0 {
+                    ProgressView(value: updater.downloadProgress)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .padding(.vertical, 8)
+
+        case .verifying:
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                Text("新しいバージョンの DMG をダウンロードしています...")
+                Text("パッケージの整合性（SHA-256）を確認しています...")
                     .font(.callout)
             }
             .padding(.vertical, 8)
@@ -147,11 +169,11 @@ public struct UpdateSheet: View {
                 .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
 
-            case .downloading, .installing, .checking:
+            case .downloading, .verifying, .installing, .checking:
                 Button("閉じる") {
                     dismiss()
                 }
-                .disabled(updater.status == .downloading || updater.status == .installing)
+                .disabled(updater.status == .downloading || updater.status == .verifying || updater.status == .installing)
 
             case .upToDate, .error, .idle:
                 Button("再確認") {

@@ -5,9 +5,9 @@ public struct SemanticSearchEngine: Sendable {
     // Lightweight bilingual concept bridge connecting Japanese illustration search terms
     // with Apple Vision classification identifiers and color descriptors.
     private static let conceptBridge: [(ja: [String], en: [String])] = [
-        (["夜", "夜空", "夜景", "深夜", "星空", "月夜"], ["night", "nightsky", "starry", "moon", "dark", "sky", "outdoor"]),
-        (["空", "青空", "雲", "夕焼け", "夕暮れ"], ["sky", "cloud", "clouds", "sunset", "sunrise", "outdoor", "blue"]),
-        (["海", "水", "水中", "水面", "浜辺", "夏"], ["sea", "ocean", "water", "beach", "wave", "coast", "blue", "水色"]),
+        (["夜", "夜空", "夜景", "深夜", "星空", "月夜"], ["night", "nightsky", "starry", "moon", "dark", "sky", "outdoor", "夜", "暗い"]),
+        (["空", "青空", "雲", "夕焼け", "夕暮れ"], ["sky", "cloud", "clouds", "sunset", "sunrise", "outdoor", "blue", "青", "水色"]),
+        (["海", "水", "水中", "水面", "浜辺", "夏"], ["sea", "ocean", "water", "beach", "wave", "coast", "blue", "水色", "青"]),
         (["森", "木", "自然", "森林", "植物", "花", "桜"], ["forest", "tree", "trees", "plant", "flower", "blossom", "leaf", "nature", "green", "緑"]),
         (["街", "都市", "建物", "背景", "室内", "部屋"], ["city", "building", "architecture", "street", "room", "interior", "urban"]),
         (["人物", "女の子", "男の子", "キャラクター", "顔", "ポートレート", "立ち絵"], ["person", "portrait", "face", "human", "girl", "boy", "character", "people"]),
@@ -16,13 +16,14 @@ public struct SemanticSearchEngine: Sendable {
         (["モノクロ", "白黒", "線画", "ラフ", "スケッチ"], ["monochrome", "sketch", "drawing", "illustration", "art", "black", "white", "モノクロ"]),
         (["イラスト", "絵", "アート", "絵画"], ["illustration", "art", "painting", "drawing", "anime", "cartoon"]),
         (["赤", "紅", "炎", "朱"], ["red", "crimson", "fire", "flame", "赤", "暖色"]),
-        (["青", "蒼", "藍", "紺"], ["blue", "azure", "indigo", "cyan", "青", "水色", "寒色"]),
+        (["青", "蒼", "藍", "紺", "青い"], ["blue", "azure", "indigo", "cyan", "青", "水色", "寒色"]),
         (["緑", "翠", "みどり"], ["green", "emerald", "forest", "緑"]),
         (["黄", "金", "光"], ["yellow", "gold", "bright", "light", "黄", "明るい"]),
         (["紫", "バイオレット"], ["purple", "violet", "lavender", "紫"]),
-        (["ピンク", "桃", "桜色"], ["pink", "rose", "sakura", "桃"]),
-        (["暗い", "ダーク", "闇", "影"], ["dark", "shadow", "night", "暗い", "夜"]),
-        (["明るい", "爽やか", "透明感"], ["bright", "light", "clear", "vivid", "明るい", "鮮やか"]),
+        (["ピンク", "桃", "桜色", "淡いピンク"], ["pink", "rose", "sakura", "桃", "淡い"]),
+        (["暗い", "ダーク", "闇", "影", "暗い雰囲気"], ["dark", "shadow", "night", "暗い", "夜"]),
+        (["明るい", "爽やか", "透明感"], ["bright", "light", "clear", "vivid", "明るい", "鮮やか", "水色", "淡い"]),
+        (["淡い", "パステル", "優しい", "柔らか"], ["pastel", "soft", "pale", "淡い"]),
         (["ファンタジー", "魔法", "剣", "ファンタジー風"], ["fantasy", "magic", "sword", "costume", "castle", "dragon"]),
         (["SF", "メカ", "ロボット", "サイバー", "未来"], ["robot", "machine", "cyber", "futuristic", "technology", "vehicle"])
     ]
@@ -52,25 +53,37 @@ public struct SemanticSearchEngine: Sendable {
         in artworks: [Artwork],
         limit: Int = 24
     ) -> [ArtworkSearchResult] {
-        guard let targetFP = target.visualAnalysis?.featurePrintData else {
+        guard let targetAnalysis = target.visualAnalysis else {
             return []
         }
 
         var results: [ArtworkSearchResult] = []
         for candidate in artworks where candidate.id != target.id {
-            guard let candidateFP = candidate.visualAnalysis?.featurePrintData,
-                  let distance = VisualIndexer.distanceBetween(featurePrintData: targetFP, and: candidateFP) else {
+            guard let candidateAnalysis = candidate.visualAnalysis else {
                 continue
             }
-            // Typical Vision feature-print distances range roughly 0.0...25.0
-            let similarity = max(0.0, 1.0 - Double(distance) / 22.0)
+
+            let similarity: Double
+            if let targetFP = targetAnalysis.featurePrintData,
+               let candidateFP = candidateAnalysis.featurePrintData,
+               let distance = VisualIndexer.distanceBetween(featurePrintData: targetFP, and: candidateFP) {
+                // Typical Vision feature-print distances range roughly 0.0...25.0
+                similarity = max(0.0, 1.0 - Double(distance) / 22.0)
+            } else {
+                // Fallback when featurePrintData is unavailable: compare color & tone profile
+                let targetColors = Set(targetAnalysis.colorTags)
+                let candColors = Set(candidateAnalysis.colorTags)
+                let unionCount = targetColors.union(candColors).count
+                let jaccard = unionCount > 0 ? Double(targetColors.intersection(candColors).count) / Double(unionCount) : 0.0
+                let brightSim = 1.0 - abs(targetAnalysis.averageBrightness - candidateAnalysis.averageBrightness)
+                let satSim = 1.0 - abs(targetAnalysis.averageSaturation - candidateAnalysis.averageSaturation)
+                similarity = 0.55 * jaccard + 0.25 * brightSim + 0.20 * satSim
+            }
+
             var reasons: [String] = []
-            if let tColors = target.visualAnalysis?.colorTags,
-               let cColors = candidate.visualAnalysis?.colorTags {
-                let sharedColors = Set(tColors).intersection(cColors)
-                if !sharedColors.isEmpty {
-                    reasons.append("色調: " + sharedColors.sorted().prefix(2).joined(separator: "・"))
-                }
+            let sharedColors = Set(targetAnalysis.colorTags).intersection(candidateAnalysis.colorTags)
+            if !sharedColors.isEmpty {
+                reasons.append("色調: " + sharedColors.sorted().prefix(2).joined(separator: "・"))
             }
             if !candidate.artist.isEmpty && candidate.artist == target.artist {
                 reasons.append("同じ作者")
@@ -236,6 +249,23 @@ public struct SemanticSearchEngine: Sendable {
                     if directHits == 0 {
                         reasons.append("意味の近いメタデータ")
                     }
+                }
+            }
+
+            // 3. Tone & atmosphere heuristics from measured brightness/saturation
+            if let analysis = artwork.visualAnalysis {
+                let qLower = query.lowercased()
+                if (qLower.contains("暗") || qLower.contains("ダーク") || qLower.contains("夜")) &&
+                    analysis.averageBrightness < 0.42 {
+                    score += 0.9 * (1.0 - analysis.averageBrightness)
+                }
+                if (qLower.contains("明") || qLower.contains("透明感")) &&
+                    analysis.averageBrightness > 0.62 {
+                    score += 0.9 * analysis.averageBrightness
+                }
+                if (qLower.contains("淡い") || qLower.contains("パステル")) &&
+                    analysis.averageSaturation < 0.35 && analysis.averageBrightness > 0.55 {
+                    score += 0.95
                 }
             }
 

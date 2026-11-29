@@ -23,6 +23,14 @@ public struct LibraryStorage: Sendable {
         rootURL.appendingPathComponent("vision-cache.json", isDirectory: false)
     }
 
+    public var visionDatabaseURL: URL {
+        rootURL.appendingPathComponent("vision-cache.sqlite", isDirectory: false)
+    }
+
+    private var cacheStore: SqliteCacheStore {
+        SqliteCacheStore(dbPath: visionDatabaseURL.path)
+    }
+
     public var syncStateURL: URL {
         rootURL.appendingPathComponent("sync-state.json", isDirectory: false)
     }
@@ -58,23 +66,39 @@ public struct LibraryStorage: Sendable {
         let data = try Data(contentsOf: metadataURL)
         let decoder = FolioDateCodec.makeSyncDecoder()
         var artworks = try decoder.decode([Artwork].self, from: data)
-        var visionCache = loadVisionCache()
+        var sqliteCache = (try? cacheStore.loadAllVisualAnalyses()) ?? [:]
+        var migratedToSqlite = false
+
+        // One-time migration from legacy vision-cache.json if entries aren't in SQLite yet
+        let legacyJSONCache = loadVisionCache()
+        if !legacyJSONCache.isEmpty {
+            for (rawKey, analysis) in legacyJSONCache {
+                let normalizedKey = rawKey.uppercased()
+                if sqliteCache[normalizedKey] == nil {
+                    sqliteCache[normalizedKey] = analysis
+                    migratedToSqlite = true
+                }
+            }
+        }
 
         var migratedLegacyVisualAnalysis = false
         for idx in artworks.indices {
-            let key = artworks[idx].id.uuidString
+            let key = artworks[idx].id.uuidString.uppercased()
             if let embedded = artworks[idx].visualAnalysis {
-                if visionCache[key] == nil {
-                    visionCache[key] = embedded
+                if sqliteCache[key] == nil {
+                    sqliteCache[key] = embedded
+                    migratedToSqlite = true
                 }
                 migratedLegacyVisualAnalysis = true
-            } else if let cached = visionCache[key] {
+            } else if let cached = sqliteCache[key] {
                 artworks[idx].visualAnalysis = cached
             }
         }
 
+        if migratedToSqlite {
+            try? cacheStore.syncVisualAnalyses(for: artworks)
+        }
         if migratedLegacyVisualAnalysis {
-            try? saveVisionCache(visionCache)
             try? saveMetadataOnly(artworks)
         }
 
@@ -84,14 +108,16 @@ public struct LibraryStorage: Sendable {
     public func saveArtworks(_ artworks: [Artwork]) throws {
         try ensureDirectories()
         try saveMetadataOnly(artworks)
+        try cacheStore.syncVisualAnalyses(for: artworks)
+    }
 
-        var visionCache: [String: VisualAnalysis] = [:]
-        for artwork in artworks {
-            if let analysis = artwork.visualAnalysis {
-                visionCache[artwork.id.uuidString] = analysis
-            }
-        }
-        try saveVisionCache(visionCache)
+    public func saveVisualAnalysis(_ analysis: VisualAnalysis, for artworkID: UUID) throws {
+        try ensureDirectories()
+        try cacheStore.upsertVisualAnalysis(artworkID: artworkID, analysis: analysis)
+    }
+
+    public func removeVisualAnalysis(for artworkID: UUID) {
+        try? cacheStore.removeVisualAnalysis(artworkID: artworkID)
     }
 
     private func saveMetadataOnly(_ artworks: [Artwork]) throws {

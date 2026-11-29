@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
 
@@ -9,6 +10,8 @@ public struct GitHubReleaseInfo: Equatable, Sendable {
     public let dmgDownloadURL: URL?
     public let dmgFileName: String?
     public let dmgSizeBytes: Int64?
+    public let checksumsDownloadURL: URL?
+    public let expectedSha256: String?
     public let releaseNotes: String
 
     public init(
@@ -18,6 +21,8 @@ public struct GitHubReleaseInfo: Equatable, Sendable {
         dmgDownloadURL: URL?,
         dmgFileName: String?,
         dmgSizeBytes: Int64?,
+        checksumsDownloadURL: URL? = nil,
+        expectedSha256: String? = nil,
         releaseNotes: String
     ) {
         self.tagName = tagName
@@ -26,6 +31,8 @@ public struct GitHubReleaseInfo: Equatable, Sendable {
         self.dmgDownloadURL = dmgDownloadURL
         self.dmgFileName = dmgFileName
         self.dmgSizeBytes = dmgSizeBytes
+        self.checksumsDownloadURL = checksumsDownloadURL
+        self.expectedSha256 = expectedSha256
         self.releaseNotes = releaseNotes
     }
 }
@@ -36,6 +43,7 @@ public enum UpdateStatus: Equatable, Sendable {
     case upToDate(currentVersion: String)
     case available(GitHubReleaseInfo)
     case downloading
+    case verifying
     case installing
     case error(String)
 }
@@ -44,6 +52,7 @@ public enum UpdateStatus: Equatable, Sendable {
 @Observable
 public final class AppUpdater {
     public private(set) var status: UpdateStatus = .idle
+    public private(set) var downloadProgress: Double = 0
     public var isUpdateSheetPresented: Bool = false
 
     public var autoCheckOnLaunch: Bool {
@@ -62,7 +71,7 @@ public final class AppUpdater {
         if let currentVersion {
             self.currentVersion = currentVersion
         } else {
-            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.2"
+            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.3"
         }
 
         if UserDefaults.standard.object(forKey: Self.autoCheckDefaultsKey) == nil {
@@ -90,6 +99,7 @@ public final class AppUpdater {
     public func checkForUpdates(userInitiated: Bool) async {
         if case .checking = status { return }
         if case .downloading = status { return }
+        if case .verifying = status { return }
         if case .installing = status { return }
 
         status = .checking
@@ -144,12 +154,31 @@ public final class AppUpdater {
         }
 
         status = .downloading
+        downloadProgress = 0
         do {
+            var expectedHash = release.expectedSha256
+            if (expectedHash ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let checksumsURL = release.checksumsDownloadURL,
+               let dmgFileName = release.dmgFileName {
+                var sumReq = URLRequest(url: checksumsURL)
+                sumReq.timeoutInterval = 15
+                sumReq.setValue("Folio/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+                if let (sumData, sumResp) = try? await URLSession.shared.data(for: sumReq),
+                   let http = sumResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let sumText = String(data: sumData, encoding: .utf8) {
+                    expectedHash = Self.parseSha256ForFile(sumText, fileName: dmgFileName)
+                }
+            }
+
+            let tempDMGURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(release.dmgFileName ?? "Folio-update.dmg")
+            try? FileManager.default.removeItem(at: tempDMGURL)
+
             var request = URLRequest(url: dmgURL)
-            request.timeoutInterval = 120
+            request.timeoutInterval = 180
             request.setValue("Folio/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-            let (downloadedTempURL, response) = try await URLSession.shared.download(for: request)
+            let (bytesStream, response) = try await URLSession.shared.bytes(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 throw NSError(
                     domain: "AppUpdater",
@@ -158,10 +187,56 @@ public final class AppUpdater {
                 )
             }
 
-            let tempDMGURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(release.dmgFileName ?? "Folio-update.dmg")
-            try? FileManager.default.removeItem(at: tempDMGURL)
-            try FileManager.default.moveItem(at: downloadedTempURL, to: tempDMGURL)
+            let totalBytes = response.expectedContentLength > 0
+                ? response.expectedContentLength
+                : (release.dmgSizeBytes ?? -1)
+
+            FileManager.default.createFile(atPath: tempDMGURL.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: tempDMGURL)
+            var downloadedBytes: Int64 = 0
+            var buffer = Data()
+            buffer.reserveCapacity(65536)
+
+            do {
+                for try await byte in bytesStream {
+                    buffer.append(byte)
+                    if buffer.count >= 65536 {
+                        try handle.write(contentsOf: buffer)
+                        downloadedBytes += Int64(buffer.count)
+                        buffer.removeAll(keepingCapacity: true)
+                        if totalBytes > 0 {
+                            downloadProgress = min(max(Double(downloadedBytes) / Double(totalBytes), 0), 1)
+                        }
+                    }
+                }
+                if !buffer.isEmpty {
+                    try handle.write(contentsOf: buffer)
+                    downloadedBytes += Int64(buffer.count)
+                    if totalBytes > 0 {
+                        downloadProgress = min(max(Double(downloadedBytes) / Double(totalBytes), 0), 1)
+                    }
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: tempDMGURL)
+                throw error
+            }
+
+            downloadProgress = 1.0
+
+            if let expectedHash, !expectedHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                status = .verifying
+                let actualHash = try Self.computeSHA256Hex(for: tempDMGURL)
+                if actualHash.lowercased() != expectedHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    try? FileManager.default.removeItem(at: tempDMGURL)
+                    throw NSError(
+                        domain: "AppUpdater",
+                        code: 7,
+                        userInfo: [NSLocalizedDescriptionKey: "更新パッケージの SHA-256 検証に失敗しました（期待値: \(expectedHash), 実測値: \(actualHash)）。"]
+                    )
+                }
+            }
 
             status = .installing
 
@@ -222,22 +297,32 @@ public final class AppUpdater {
         var dmgURL: URL?
         var dmgName: String?
         var dmgSize: Int64?
+        var checksumsURL: URL?
 
         if let assets = root["assets"] as? [[String: Any]] {
-            let dmgAsset = assets.first { asset in
-                let name = (asset["name"] as? String)?.lowercased() ?? ""
-                return name.hasSuffix(".dmg")
-            }
-            if let dmgAsset,
-               let urlStr = dmgAsset["browser_download_url"] as? String,
-               let url = URL(string: urlStr) {
-                dmgURL = url
-                dmgName = dmgAsset["name"] as? String
-                dmgSize = (dmgAsset["size"] as? NSNumber)?.int64Value
+            for asset in assets {
+                let name = asset["name"] as? String ?? ""
+                let lower = name.lowercased()
+                guard let urlStr = asset["browser_download_url"] as? String,
+                      let url = URL(string: urlStr) else { continue }
+
+                if lower == "sha256sums.txt" || lower == "checksums.txt" || lower.hasSuffix(".sha256") {
+                    if checksumsURL == nil {
+                        checksumsURL = url
+                    }
+                    continue
+                }
+
+                if lower.hasSuffix(".dmg"), dmgURL == nil {
+                    dmgURL = url
+                    dmgName = name
+                    dmgSize = (asset["size"] as? NSNumber)?.int64Value
+                }
             }
         }
 
         let body = (root["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expectedSha256 = dmgName.flatMap { parseSha256ForFile(body, fileName: $0) }
 
         return GitHubReleaseInfo(
             tagName: tagName,
@@ -246,8 +331,39 @@ public final class AppUpdater {
             dmgDownloadURL: dmgURL,
             dmgFileName: dmgName,
             dmgSizeBytes: dmgSize,
+            checksumsDownloadURL: checksumsURL,
+            expectedSha256: expectedSha256,
             releaseNotes: body
         )
+    }
+
+    public static func parseSha256ForFile(_ text: String, fileName: String) -> String? {
+        let trimmedName = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !trimmedName.isEmpty else { return nil }
+
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.localizedCaseInsensitiveContains(trimmedName) else { continue }
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "*" })
+            for part in parts {
+                if part.count == 64 && part.allSatisfy(\.isHexDigit) {
+                    return String(part).lowercased()
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func computeSHA256Hex(for fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     public static func isVersion(_ candidate: String, newerThan current: String) -> Bool {

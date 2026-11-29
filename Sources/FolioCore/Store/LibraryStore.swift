@@ -30,6 +30,8 @@ public final class LibraryStore {
     public var pendingImportURLs: [URL] = []
     public var pendingImportTitle: String = ""
     public var pendingImportArtist: String = ""
+    public var pendingImportWorkKind: WorkKind?
+    public var pendingImportTags: [String] = []
     public var pendingImportSourceURL: String = ""
     public var pendingImportSourceLabel: String = ""
     public var pendingImportNote: String = ""
@@ -37,8 +39,13 @@ public final class LibraryStore {
     public var isImportSheetPresented: Bool = false
     public var isXLinkSheetPresented: Bool = false
     public var isSyncSheetPresented: Bool = false
+    public var isFullScreenPresentation: Bool = false
+    public var savedGridOffsets: [String: CGFloat] = [:]
+    public let viewerSession = ViewerSessionState()
     private var hasQueuedImportAfterXLinkDismiss: Bool = false
     public var isIndexingInBackground: Bool = false
+    public private(set) var indexingCompleted: Int = 0
+    public private(set) var indexingTotal: Int = 0
     public var lastErrorMessage: String?
 
     public let storage: LibraryStorage
@@ -127,7 +134,7 @@ public final class LibraryStore {
             syncStatus = .idle
             await syncWithGoogleDrive(userInitiated: true)
         } catch {
-            syncStatus = .error(error.localizedDescription)
+            syncStatus = .error(SyncErrorFormatter.format(error))
         }
     }
 
@@ -222,9 +229,10 @@ public final class LibraryStore {
                 scheduleMissingVisualAnalysis()
             }
         } catch {
-            syncStatus = .error(error.localizedDescription)
+            let formatted = SyncErrorFormatter.format(error)
+            syncStatus = .error(formatted)
             if userInitiated && !isSyncSheetPresented {
-                lastErrorMessage = "Google Drive 同期エラー: \(error.localizedDescription)"
+                lastErrorMessage = "Google Drive 同期エラー: \(formatted)"
             }
         }
     }
@@ -574,6 +582,7 @@ public final class LibraryStore {
         guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
         artworks.remove(at: index)
         storage.removeArtworkDirectory(artworkID: artworkID)
+        storage.removeVisualAnalysis(for: artworkID)
         if syncState.record(for: artworkID) != nil {
             syncState.markPendingDeletion(artworkID: artworkID, at: Date())
             try? storage.saveSyncState(syncState)
@@ -619,6 +628,8 @@ public final class LibraryStore {
         pendingImportURLs = downloadResult.imageURLs
         pendingImportTitle = downloadResult.suggestedTitle
         pendingImportArtist = downloadResult.suggestedArtist
+        pendingImportWorkKind = downloadResult.suggestedWorkKind
+        pendingImportTags = downloadResult.suggestedTags
         pendingImportSourceURL = downloadResult.sourceLink?.urlString ?? ""
         pendingImportSourceLabel = downloadResult.sourceLink?.label ?? ""
         pendingImportNote = downloadResult.note
@@ -724,6 +735,8 @@ public final class LibraryStore {
         pendingImportURLs = []
         pendingImportTitle = ""
         pendingImportArtist = ""
+        pendingImportWorkKind = nil
+        pendingImportTags = []
         pendingImportSourceURL = ""
         pendingImportSourceLabel = ""
         pendingImportNote = ""
@@ -803,7 +816,7 @@ public final class LibraryStore {
             if let analysis = await self.indexer.analyzeImage(at: url),
                let idx = self.artworks.firstIndex(where: { $0.id == artworkID }) {
                 self.artworks[idx].visualAnalysis = analysis
-                self.save(triggerAutoSync: false)
+                try? self.storage.saveVisualAnalysis(analysis, for: artworkID)
             }
         }
     }
@@ -812,23 +825,25 @@ public final class LibraryStore {
         indexingTask?.cancel()
         indexingTask = Task { [weak self] in
             guard let self else { return }
-            self.isIndexingInBackground = true
-            defer { self.isIndexingInBackground = false }
+            self.indexingTotal = ids.count
+            self.indexingCompleted = 0
+            self.isIndexingInBackground = !ids.isEmpty
+            defer {
+                self.isIndexingInBackground = false
+            }
 
-            var didUpdate = false
             for id in ids {
                 if Task.isCancelled { break }
-                guard let artwork = self.artworks.first(where: { $0.id == id }),
-                      let cover = artwork.coverPage else { continue }
-                let url = self.storage.fileURL(for: cover)
-                if let analysis = await self.indexer.analyzeImage(at: url),
-                   let idx = self.artworks.firstIndex(where: { $0.id == id }) {
-                    self.artworks[idx].visualAnalysis = analysis
-                    didUpdate = true
+                if let artwork = self.artworks.first(where: { $0.id == id }),
+                   let cover = artwork.coverPage {
+                    let url = self.storage.fileURL(for: cover)
+                    if let analysis = await self.indexer.analyzeImage(at: url),
+                       let idx = self.artworks.firstIndex(where: { $0.id == id }) {
+                        self.artworks[idx].visualAnalysis = analysis
+                        try? self.storage.saveVisualAnalysis(analysis, for: id)
+                    }
                 }
-            }
-            if didUpdate {
-                self.save(triggerAutoSync: false)
+                self.indexingCompleted += 1
             }
         }
     }

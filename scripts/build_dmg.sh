@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Folio"
-VERSION="1.1.2"
+VERSION="1.1.3"
 DIST_DIR="$ROOT_DIR/dist"
 APP_PATH="$DIST_DIR/${APP_NAME}.app"
 DMG_NAME="Folio-v${VERSION}-macOS-universal.dmg"
@@ -92,5 +92,6 @@ hdiutil convert "$RW_DMG" \
 
 echo "==> Verifying DMG..."
 hdiutil verify "$DMG_PATH"
-shasum -a 256 "$DMG_PATH"
+(cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > SHA256SUMS.txt)
+cat "$DIST_DIR/SHA256SUMS.txt"
 ls -lh "$DMG_PATH"

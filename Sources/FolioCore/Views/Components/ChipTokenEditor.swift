@@ -81,13 +81,20 @@ public struct ChipTokenEditor: View {
                 .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            let availableSuggestions = suggestions.filter { !items.contains($0) }.prefix(8)
+            let activeQuery = SuggestionHelper.extractActiveQuery(inputText)
+            let availableSuggestions = SuggestionHelper.filterSuggestions(
+                candidates: suggestions,
+                query: activeQuery,
+                exclude: Set(items),
+                limit: 8
+            )
             if !availableSuggestions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
-                        ForEach(Array(availableSuggestions), id: \.self) { suggestion in
+                        ForEach(availableSuggestions, id: \.self) { suggestion in
                             Button("+ \(suggestion)") {
                                 onAdd(suggestion)
+                                inputText = SuggestionHelper.stripActiveQuery(inputText)
                             }
                             .buttonStyle(.glass)
                             .controlSize(.mini)

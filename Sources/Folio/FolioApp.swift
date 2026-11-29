@@ -33,7 +33,7 @@ struct FolioApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command])
 
-                Button("Xのリンクから追加...") {
+                Button("X / pixiv リンクから追加...") {
                     store.presentXLinkImport()
                 }
                 .keyboardShortcut("l", modifiers: [.command])
@@ -75,6 +75,25 @@ struct FolioApp: App {
                 Button("一覧に戻る") {
                     store.closeArtwork()
                 }
+                .disabled(store.selectedArtworkID == nil)
+            }
+            CommandMenu("表示") {
+                Button("拡大") {
+                    store.viewerSession.zoomIn()
+                }
+                .keyboardShortcut("=", modifiers: [.command])
+                .disabled(store.selectedArtworkID == nil)
+
+                Button("縮小") {
+                    store.viewerSession.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(store.selectedArtworkID == nil)
+
+                Button("100% にリセット") {
+                    store.viewerSession.resetZoom()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
                 .disabled(store.selectedArtworkID == nil)
             }
         }

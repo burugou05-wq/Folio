@@ -20,7 +20,7 @@ public struct XLinkImportSheet: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("Xのリンクから作品を追加", systemImage: "link.badge.plus")
+                Label("X / pixiv のリンクから作品を追加", systemImage: "link.badge.plus")
                     .font(.headline)
                 Spacer()
             }
@@ -30,7 +30,7 @@ public struct XLinkImportSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("X（Twitter）の投稿リンク（x.com / twitter.com）または画像リンク（pbs.twimg.com）を貼り付けると、オリジナル画質でダウンロードして作品に追加します。複数枚の画像投稿は自動で1作品にまとまります。")
+                Text("X（Twitter）の投稿・画像リンク、または pixiv の作品リンク（公開作品）を貼り付けると、オリジナル画質でダウンロードして作品に追加します。複数枚の画像・漫画は自動で1作品にまとまります。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
@@ -61,7 +61,7 @@ public struct XLinkImportSheet: View {
                         )
                         .overlay(alignment: .topLeading) {
                             if inputText.isEmpty {
-                                Text("https://x.com/username/status/...\n（複数の pbs.twimg.com 画像URLを改行区切りで貼ることもできます）")
+                                Text("https://x.com/username/status/...\nhttps://www.pixiv.net/artworks/...\n（pbs.twimg.com / i.pximg.net の画像URL複数貼付も可）")
                                     .font(.callout)
                                     .foregroundStyle(.tertiary)
                                     .padding(.horizontal, 10)
@@ -157,9 +157,9 @@ public struct XLinkImportSheet: View {
                                 imageURLs: result.imageURLs,
                                 title: result.suggestedTitle,
                                 artist: result.suggestedArtist,
-                                workKind: .original,
+                                workKind: result.suggestedWorkKind ?? .original,
                                 sourceSeries: "",
-                                tags: [],
+                                tags: result.suggestedTags,
                                 sourceLinks: links,
                                 note: result.note
                             )

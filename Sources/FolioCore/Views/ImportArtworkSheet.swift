@@ -9,8 +9,10 @@ public struct ImportArtworkSheet: View {
     @State private var importAsSingleArtwork = true
     @State private var title = ""
     @State private var artist = ""
+    @State private var isArtistQueryActive = false
     @State private var workKind: WorkKind = .original
     @State private var sourceSeries = ""
+    @State private var isSeriesQueryActive = false
     @State private var characters: [String] = []
     @State private var tags: [String] = []
     @State private var sourceURLText = ""
@@ -47,19 +49,17 @@ public struct ImportArtworkSheet: View {
                     }
 
                     TextField("作者", text: $artist, prompt: Text("作者名を入力"))
-
-                    if !store.allArtists.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(store.allArtists.prefix(8), id: \.name) { item in
-                                    Button(item.name) {
-                                        artist = item.name
-                                    }
-                                    .buttonStyle(.glass)
-                                    .controlSize(.mini)
-                                }
-                            }
+                        .onChange(of: artist) { _, _ in
+                            isArtistQueryActive = true
                         }
+
+                    SingleValueSuggestionsRow(
+                        candidates: store.allArtists.map(\.name),
+                        query: isArtistQueryActive ? artist : "",
+                        currentValue: artist
+                    ) { selected in
+                        artist = selected
+                        isArtistQueryActive = false
                     }
 
                     Picker("区分", selection: $workKind) {
@@ -71,18 +71,16 @@ public struct ImportArtworkSheet: View {
 
                     if workKind == .derivative {
                         TextField("元作品", text: $sourceSeries, prompt: Text("作品名・シリーズ名を入力"))
-                        if !store.allSeries.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(store.allSeries.prefix(8), id: \.name) { item in
-                                        Button(item.name) {
-                                            sourceSeries = item.name
-                                        }
-                                        .buttonStyle(.glass)
-                                        .controlSize(.mini)
-                                    }
-                                }
+                            .onChange(of: sourceSeries) { _, _ in
+                                isSeriesQueryActive = true
                             }
+                        SingleValueSuggestionsRow(
+                            candidates: store.allSeries.map(\.name),
+                            query: isSeriesQueryActive ? sourceSeries : "",
+                            currentValue: sourceSeries
+                        ) { selected in
+                            sourceSeries = selected
+                            isSeriesQueryActive = false
                         }
                     }
                 }
@@ -159,6 +157,13 @@ public struct ImportArtworkSheet: View {
             }
             if artist.isEmpty {
                 artist = store.pendingImportArtist
+                isArtistQueryActive = false
+            }
+            if tags.isEmpty && !store.pendingImportTags.isEmpty {
+                tags = store.pendingImportTags
+            }
+            if workKind == .original, let suggestedKind = store.pendingImportWorkKind {
+                workKind = suggestedKind
             }
             if sourceURLText.isEmpty {
                 sourceURLText = store.pendingImportSourceURL

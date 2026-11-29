@@ -5,10 +5,15 @@ import UniformTypeIdentifiers
 public struct GalleryGridView: View {
     @Bindable var store: LibraryStore
     @State private var isDropTargeted = false
-    @State private var thumbnailSize: Double = 210
+    @AppStorage("Folio.Gallery.ThumbnailSize") private var thumbnailSize: Double = 210
+    @State private var scrollPosition = ScrollPosition(edge: .top)
 
     public init(store: LibraryStore) {
         self.store = store
+    }
+
+    private var contextKey: String {
+        "\(store.selectedFilter)|\(store.searchText)|\(store.searchMode.rawValue)|\(store.sortOrder.rawValue)|\(store.similarityAnchorID?.uuidString ?? "")"
     }
 
     private var columns: [GridItem] {
@@ -37,6 +42,26 @@ public struct GalleryGridView: View {
                         }
                     }
                     .padding(20)
+                }
+                .scrollPosition($scrollPosition)
+                .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, newY in
+                    if store.selectedArtworkID == nil {
+                        store.savedGridOffsets[contextKey] = max(0, newY)
+                    }
+                }
+                .onChange(of: contextKey) { _, newKey in
+                    let targetY = store.savedGridOffsets[newKey] ?? 0
+                    DispatchQueue.main.async {
+                        scrollPosition.scrollTo(y: targetY)
+                    }
+                }
+                .onAppear {
+                    let targetY = store.savedGridOffsets[contextKey] ?? 0
+                    if targetY > 0 {
+                        DispatchQueue.main.async {
+                            scrollPosition.scrollTo(y: targetY)
+                        }
+                    }
                 }
             }
         }
@@ -98,7 +123,7 @@ public struct GalleryGridView: View {
                 }
                 .buttonStyle(.glassProminent)
 
-                Button("Xのリンクから追加") {
+                Button("X / pixiv リンクから追加") {
                     store.presentXLinkImport()
                 }
                 .buttonStyle(.glass)
@@ -138,9 +163,16 @@ public struct GalleryGridView: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.mini)
-                    Text("AI検索インデックスを作成中")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if store.indexingTotal > 0 {
+                        Text("AI検索インデックスを作成中 (\(store.indexingCompleted)/\(store.indexingTotal))")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("AI検索インデックスを作成中")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 

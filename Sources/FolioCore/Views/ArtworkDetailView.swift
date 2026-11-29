@@ -6,25 +6,66 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 public final class ViewerSessionState {
-    public var layoutMode: ViewerLayoutMode = .verticalScroll
+    private static let layoutDefaultsKey = "Folio.Viewer.LayoutMode"
+
+    public var layoutMode: ViewerLayoutMode {
+        didSet {
+            UserDefaults.standard.set(layoutMode.rawValue, forKey: Self.layoutDefaultsKey)
+            if layoutMode == .verticalScroll {
+                scrollTargetIndex = currentPageIndex
+                scrollRequestNonce &+= 1
+            }
+        }
+    }
     public var currentPageIndex: Int = 0
     public var zoomScale: CGFloat = 1.0
     public var isInspectorVisible: Bool = true
     public var scrollRequestNonce: Int = 0
     public var scrollTargetIndex: Int?
 
-    public init() {}
+    public init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.layoutDefaultsKey),
+           let saved = ViewerLayoutMode(rawValue: raw) {
+            self.layoutMode = saved
+        } else {
+            self.layoutMode = .singlePage
+        }
+    }
 
     public func resetForNewArtwork() {
         currentPageIndex = 0
         zoomScale = 1.0
         scrollTargetIndex = nil
+        if layoutMode == .verticalScroll {
+            scrollTargetIndex = 0
+            scrollRequestNonce &+= 1
+        }
     }
 
     public func jumpToPage(_ index: Int) {
         currentPageIndex = index
-        scrollTargetIndex = index
-        scrollRequestNonce &+= 1
+        if layoutMode == .singlePage {
+            zoomScale = 1.0
+        } else {
+            scrollTargetIndex = index
+            scrollRequestNonce &+= 1
+        }
+    }
+
+    public func zoomIn() {
+        zoomScale = min(ViewerGestureHelper.maxZoomScale, zoomScale + 0.25)
+    }
+
+    public func zoomOut() {
+        zoomScale = max(ViewerGestureHelper.minZoomScale, zoomScale - 0.25)
+    }
+
+    public func resetZoom() {
+        zoomScale = 1.0
+    }
+
+    public func toggleDoubleClickZoom() {
+        zoomScale = zoomScale > 1.15 ? 1.0 : 2.0
     }
 }
 
@@ -38,6 +79,8 @@ public struct ArtworkDetailView: View {
     @State private var isHUDHovered: Bool = false
     @State private var isDropTargeted: Bool = false
 
+    @State private var isArtistQueryActive: Bool = false
+    @State private var isSeriesQueryActive: Bool = false
     @State private var newLinkURL: String = ""
     @State private var newLinkLabel: String = ""
     @State private var showDeleteConfirmation: Bool = false
@@ -75,6 +118,10 @@ public struct ArtworkDetailView: View {
             }
         }
         .background(isFullScreenPresentation ? Color.black : Color(nsColor: .windowBackgroundColor))
+        .onChange(of: artwork.id) { _, _ in
+            isArtistQueryActive = false
+            isSeriesQueryActive = false
+        }
         .onChange(of: artwork.pages.count) { _, newCount in
             if session.currentPageIndex >= newCount {
                 session.currentPageIndex = max(0, newCount - 1)
@@ -89,14 +136,14 @@ public struct ArtworkDetailView: View {
         }
         .onKeyPress(.leftArrow) {
             if session.layoutMode == .singlePage && session.currentPageIndex > 0 {
-                session.currentPageIndex -= 1
+                session.jumpToPage(session.currentPageIndex - 1)
                 return .handled
             }
             return .ignored
         }
         .onKeyPress(.rightArrow) {
             if session.layoutMode == .singlePage && session.currentPageIndex < artwork.pages.count - 1 {
-                session.currentPageIndex += 1
+                session.jumpToPage(session.currentPageIndex + 1)
                 return .handled
             }
             return .ignored
@@ -152,14 +199,46 @@ public struct ArtworkDetailView: View {
                         gestureMagnification = value.magnification
                     }
                     .onEnded { value in
-                        session.zoomScale = min(max(session.zoomScale * value.magnification, 0.5), 4.0)
+                        session.zoomScale = min(max(session.zoomScale * value.magnification, ViewerGestureHelper.minZoomScale), ViewerGestureHelper.maxZoomScale)
                         gestureMagnification = 1.0
                     }
             )
+            .onTapGesture(count: 2) {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    session.toggleDoubleClickZoom()
+                }
+            }
+            .overlay {
+                if session.layoutMode == .singlePage && artwork.pages.count > 1 {
+                    singlePageSideButtons
+                }
+            }
 
             // Floating Liquid Glass viewer controls HUD
-            floatingControlHUD
-                .padding(.bottom, 18)
+            VStack(spacing: 8) {
+                if session.layoutMode == .singlePage && artwork.pages.count >= 2 && artwork.pages.count <= 12 {
+                    HStack(spacing: 6) {
+                        ForEach(0..<artwork.pages.count, id: \.self) { idx in
+                            let isActive = idx == session.currentPageIndex
+                            Button {
+                                session.jumpToPage(idx)
+                            } label: {
+                                Circle()
+                                    .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.45))
+                                    .frame(width: isActive ? 8 : 6, height: isActive ? 8 : 6)
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(idx + 1)ページ目へ")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .glassEffect(.regular, in: Capsule())
+                }
+
+                floatingControlHUD
+            }
+            .padding(.bottom, 18)
                 .opacity(isFullScreenPresentation ? (isHUDHovered ? 1.0 : 0.72) : 1.0)
                 .onHover { hovering in
                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -231,6 +310,7 @@ public struct ArtworkDetailView: View {
             .padding(.top, isFullScreenPresentation ? 54 : 20)
             .padding(.bottom, 86)
             .frame(minWidth: viewportSize.width, minHeight: viewportSize.height)
+            .background(viewerInteractionBridge)
         }
     }
 
@@ -257,7 +337,59 @@ public struct ArtworkDetailView: View {
             .padding(24)
             .padding(.bottom, 64)
             .frame(minWidth: viewportSize.width, minHeight: viewportSize.height)
+            .background(viewerInteractionBridge)
         }
+    }
+
+    private var viewerInteractionBridge: some View {
+        ViewerInteractionBridge(
+            isSinglePageMode: session.layoutMode == .singlePage,
+            zoomScale: effectiveZoom,
+            onWheelZoom: { delta in
+                session.zoomScale = ViewerGestureHelper.computeWheelZoomScale(
+                    currentScale: session.zoomScale,
+                    wheelDelta: delta
+                )
+            },
+            onTurnPage: { direction in
+                let target = session.currentPageIndex + direction
+                if target >= 0 && target < artwork.pages.count {
+                    session.jumpToPage(target)
+                }
+            }
+        )
+        .frame(width: 0, height: 0)
+    }
+
+    private var singlePageSideButtons: some View {
+        HStack {
+            if session.currentPageIndex > 0 {
+                Button {
+                    session.jumpToPage(session.currentPageIndex - 1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.headline)
+                        .frame(width: 30, height: 42)
+                }
+                .buttonStyle(.glass)
+                .help("前のページ (←)")
+            }
+
+            Spacer()
+
+            if session.currentPageIndex < artwork.pages.count - 1 {
+                Button {
+                    session.jumpToPage(session.currentPageIndex + 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.headline)
+                        .frame(width: 30, height: 42)
+                }
+                .buttonStyle(.glass)
+                .help("次のページ (→)")
+            }
+        }
+        .padding(.horizontal, 14)
     }
 
     private var fullScreenHeaderOverlay: some View {
@@ -514,6 +646,20 @@ public struct ArtworkDetailView: View {
                 }
                 TextField("作者", text: binding(for: \.artist), prompt: Text("作者名"))
                     .textFieldStyle(.roundedBorder)
+                    .onChange(of: artwork.artist) { _, _ in
+                        isArtistQueryActive = true
+                    }
+
+                SingleValueSuggestionsRow(
+                    candidates: store.allArtists.map(\.name),
+                    query: isArtistQueryActive ? artwork.artist : "",
+                    currentValue: artwork.artist
+                ) { selected in
+                    var copy = artwork
+                    copy.artist = selected
+                    store.updateArtwork(copy)
+                    isArtistQueryActive = false
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -547,23 +693,19 @@ public struct ArtworkDetailView: View {
                     }
                     TextField("元作品", text: binding(for: \.sourceSeries), prompt: Text("元の作品・シリーズ名"))
                         .textFieldStyle(.roundedBorder)
-
-                    if !store.allSeries.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                ForEach(store.allSeries.prefix(6), id: \.name) { item in
-                                    if item.name != artwork.sourceSeries {
-                                        Button(item.name) {
-                                            var copy = artwork
-                                            copy.sourceSeries = item.name
-                                            store.updateArtwork(copy)
-                                        }
-                                        .buttonStyle(.glass)
-                                        .controlSize(.mini)
-                                    }
-                                }
-                            }
+                        .onChange(of: artwork.sourceSeries) { _, _ in
+                            isSeriesQueryActive = true
                         }
+
+                    SingleValueSuggestionsRow(
+                        candidates: store.allSeries.map(\.name),
+                        query: isSeriesQueryActive ? artwork.sourceSeries : "",
+                        currentValue: artwork.sourceSeries
+                    ) { selected in
+                        var copy = artwork
+                        copy.sourceSeries = selected
+                        store.updateArtwork(copy)
+                        isSeriesQueryActive = false
                     }
                 }
             }
