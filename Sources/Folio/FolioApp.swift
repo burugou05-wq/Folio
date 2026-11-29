@@ -96,6 +96,12 @@ struct FolioApp: App {
                 .keyboardShortcut("0", modifiers: [.command])
                 .disabled(store.selectedArtworkID == nil)
             }
+            CommandGroup(replacing: .help) {
+                Button("Folio ヘルプ・ショートカット...") {
+                    store.presentHelp()
+                }
+                .keyboardShortcut("?", modifiers: [.command])
+            }
         }
     }
 }

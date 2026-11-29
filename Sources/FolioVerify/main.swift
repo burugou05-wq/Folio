@@ -534,6 +534,10 @@ struct FolioVerifyMain {
 
             reloadedAuth.signOut()
             try check(!reloadedAuth.isSignedIn && pixivStorage.loadPixivSession() == nil, "Expected signOut clears pixiv session")
+
+            let helpStore = LibraryStore(storage: pixivStorage)
+            helpStore.presentHelp()
+            try check(helpStore.isHelpSheetPresented, "Expected presentHelp to open HelpSheet")
         }
 
         print("[PASS] v1.1.3/v1.1.4 helpers, pixiv parsing & auth, SQLite cache, tone heuristics, and SHA-256 checks")

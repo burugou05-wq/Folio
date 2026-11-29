@@ -86,27 +86,42 @@ public struct SidebarView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 Divider()
-                Button {
-                    store.presentSyncSettings()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: store.authService.isSignedIn ? "checkmark.icloud" : "externaldrive.badge.icloud")
-                            .foregroundStyle(store.authService.isSignedIn ? .green : .secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Google Drive 同期")
-                                .font(.caption.weight(.medium))
-                            Text(store.authService.signedInEmail ?? (store.authService.isSignedIn ? "連携中" : "未連携・クリックで設定"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                HStack(spacing: 4) {
+                    Button {
+                        store.presentSyncSettings()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: store.authService.isSignedIn ? "checkmark.icloud" : "externaldrive.badge.icloud")
+                                .foregroundStyle(store.authService.isSignedIn ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Google Drive 同期")
+                                    .font(.caption.weight(.medium))
+                                Text(store.authService.signedInEmail ?? (store.authService.isSignedIn ? "連携中" : "未連携・クリックで設定"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer()
+                        .padding(.leading, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.presentHelp()
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Folio ヘルプ・ショートカット (Cmd+?)")
                 }
-                .buttonStyle(.plain)
             }
             .background(.bar)
         }

@@ -97,6 +97,9 @@ public struct MainContentView: View {
         .sheet(isPresented: $store.isSyncSheetPresented) {
             GoogleSyncSheet(store: store)
         }
+        .sheet(isPresented: $store.isHelpSheetPresented) {
+            HelpSheet(store: store, updater: updater)
+        }
         .task {
             updater.performLaunchCheckIfNeeded()
             store.performLaunchSyncIfNeeded()
@@ -191,6 +194,10 @@ public struct MainContentView: View {
                         Task {
                             await updater.checkForUpdates(userInitiated: true)
                         }
+                    }
+                    Divider()
+                    Button("ヘルプ・ショートカット...") {
+                        store.presentHelp()
                     }
                 } label: {
                     Label("表示設定", systemImage: "arrow.up.arrow.down")

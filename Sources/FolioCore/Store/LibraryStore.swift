@@ -39,6 +39,7 @@ public final class LibraryStore {
     public var isImportSheetPresented: Bool = false
     public var isXLinkSheetPresented: Bool = false
     public var isSyncSheetPresented: Bool = false
+    public var isHelpSheetPresented: Bool = false
     public var isFullScreenPresentation: Bool = false
     public var savedGridOffsets: [String: CGFloat] = [:]
     public let viewerSession = ViewerSessionState()
@@ -117,6 +118,10 @@ public final class LibraryStore {
 
     public func presentSyncSettings() {
         isSyncSheetPresented = true
+    }
+
+    public func presentHelp() {
+        isHelpSheetPresented = true
     }
 
     public func performLaunchSyncIfNeeded() {
