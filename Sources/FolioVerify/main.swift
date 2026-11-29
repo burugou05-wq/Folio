@@ -79,7 +79,8 @@ struct FolioVerifyMain {
             try check(artwork.pageCount == 2, "Expected 2 pages")
             try check(artwork.pages[0].pixelWidth == 120, "Expected first page width 120")
             try check(artwork.pages[1].pixelWidth == 200, "Expected second page width 200")
-            try check(artwork.tags == ["青", "風景"], "Expected deduplicated tags")
+            try check(artwork.userVisibleTags == ["青", "風景"], "Expected deduplicated tags")
+            try check(artwork.mediaKind == .illustration && artwork.tags.contains("イラスト"), "Expected compatibility illustration tag")
             try check(artwork.workKind == .derivative, "Expected derivative workKind")
             try check(artwork.sourceSeries == "東方Project", "Expected sourceSeries")
 
@@ -147,6 +148,15 @@ struct FolioVerifyMain {
 
         let aiColor = engine.search(query: "青い", in: [nightArtwork, sunnyArtwork], mode: .ai)
         try check(aiColor.first?.id == nightArtwork.id, "Expected AI color search match for 青い")
+
+        let unifiedText = engine.unifiedSearch(query: "海野", in: [nightArtwork, sunnyArtwork])
+        try check(unifiedText.map(\.id) == [nightArtwork.id], "Expected unifiedSearch text hit without AI false positive")
+
+        let unifiedAI = engine.unifiedSearch(query: "夜空", in: [nightArtwork, sunnyArtwork])
+        try check(unifiedAI.first?.id == nightArtwork.id, "Expected unifiedSearch AI semantic match for 夜空")
+
+        let unifiedNoHit = engine.unifiedSearch(query: "存在しない固有名詞XYZ", in: [nightArtwork, sunnyArtwork])
+        try check(unifiedNoHit.isEmpty, "Expected unifiedSearch to return empty for unknown proper noun")
 
         print("[PASS] Visual indexing and AI semantic search")
 
@@ -698,6 +708,97 @@ struct FolioVerifyMain {
         try check(macSyncCountAfterSignOut == 0 && macRootAfterSignOut == nil, "Expected signOutFromGoogleDrive to reset syncState")
 
         print("[PASS] Google Drive two-way sync, page downloads, edits, tombstones, and sign-out")
+
+        // 9. ArtworkMediaKind, MediaKindFilter, compatibility tags, and unified store search
+        let mediaStorage = LibraryStorage(rootURL: root.appendingPathComponent("MediaKindStore", isDirectory: true))
+        try await MainActor.run {
+            let store = LibraryStore(storage: mediaStorage)
+
+            let illust = try store.createArtwork(
+                imageURLs: [img1],
+                title: "レガシー風イラスト",
+                artist: "絵師One",
+                workKind: .original,
+                mediaKind: .illustration,
+                sourceSeries: "",
+                tags: ["空"],
+                sourceLinks: []
+            )
+            let manga = try store.createArtwork(
+                imageURLs: [img1, img2],
+                title: "テスト漫画",
+                artist: "絵師Two",
+                workKind: .derivative,
+                mediaKind: .manga,
+                sourceSeries: "原作A",
+                tags: ["イラスト", "4コマ"],
+                sourceLinks: []
+            )
+            var legacyUntagged = Artwork(
+                id: UUID(),
+                title: "旧フォーマット作品",
+                artist: "絵師Three",
+                workKind: .original,
+                sourceSeries: "",
+                tags: ["旧タグ"],
+                sourceLinks: [],
+                pages: [],
+                note: ""
+            )
+
+            try check(legacyUntagged.mediaKind == .illustration, "Expected untagged legacy artwork to default to .illustration")
+            legacyUntagged.setMediaKind(.manga)
+            try check(legacyUntagged.tags.contains("漫画") && !legacyUntagged.tags.contains("イラスト"), "Expected setMediaKind(.manga) to use compatibility tag")
+
+            try check(illust.mediaKind == .illustration && illust.tags.contains("イラスト"), "Expected illustration artwork to carry compatibility tag")
+            try check(manga.mediaKind == .manga && manga.tags.contains("漫画") && !manga.tags.contains("イラスト"), "Expected manga artwork to normalize reserved tags")
+            try check(manga.userVisibleTags == ["4コマ"], "Expected reserved tags hidden from userVisibleTags")
+            try check(store.allTags.map(\.name).sorted() == ["4コマ", "空"], "Expected reserved tags excluded from allTags")
+
+            let portableManga = PortableArtwork(artwork: manga)
+            try check(portableManga.tags.contains("漫画"), "Expected PortableArtwork to carry 漫画 tag for Android/Windows sync")
+            let portableBytes = try FolioDateCodec.makeSyncEncoder().encode(portableManga)
+            let decodedPortable = try FolioDateCodec.makeSyncDecoder().decode(PortableArtwork.self, from: portableBytes)
+            try check(decodedPortable.toArtwork().mediaKind == .manga, "Expected PortableArtwork JSON roundtrip to preserve .manga")
+
+            store.selectedMediaKindFilter = .all
+            try check(Set(store.filteredResults.map(\.id)) == Set([illust.id, manga.id]), "Expected .all filter to show both")
+
+            store.selectedMediaKindFilter = .illustration
+            try check(store.filteredResults.map(\.id) == [illust.id], "Expected .illustration filter to match only illustrations")
+
+            store.selectedMediaKindFilter = .manga
+            try check(store.filteredResults.map(\.id) == [manga.id], "Expected .manga filter to match only manga")
+
+            // Back/Forward snapshot preserves selectedMediaKindFilter across navigation transitions
+            store.selectedMediaKindFilter = .illustration
+            store.openArtwork(illust.id)
+            store.selectedMediaKindFilter = .manga
+            store.navigateToFilter(.favorites)
+            try check(store.selectedMediaKindFilter == .manga, "Expected current filter still .manga")
+            store.goBack()
+            try check(store.selectedMediaKindFilter == .manga && store.selectedArtworkID == illust.id, "Expected first back step to restore open artwork")
+            store.goBack()
+            try check(store.selectedMediaKindFilter == .illustration && store.selectedArtworkID == nil, "Expected back navigation to restore .illustration filter")
+            store.goForward()
+            store.goForward()
+            try check(store.selectedMediaKindFilter == .manga && store.selectedFilter == .favorites, "Expected forward navigation to restore .manga filter")
+            store.navigateToFilter(.all)
+
+            // Switching media kind via addTag or setMediaKind updates classification cleanly
+            store.addTag("イラスト", to: manga.id)
+            try check(store.artwork(withID: manga.id)?.mediaKind == .illustration, "Expected addTag(イラスト) to update mediaKind to .illustration")
+            store.setMediaKind(.manga, for: manga.id)
+            try check(store.artwork(withID: manga.id)?.mediaKind == .manga, "Expected setMediaKind(.manga) to update mediaKind back to .manga")
+
+            // Unified search respects selectedMediaKindFilter
+            store.selectedMediaKindFilter = .manga
+            store.searchText = "テスト漫画"
+            try check(store.filteredResults.map(\.id) == [manga.id], "Expected unified search to match inside selected media kind")
+            store.selectedMediaKindFilter = .illustration
+            try check(store.filteredResults.isEmpty, "Expected unified search to filter out non-matching media kind")
+        }
+        print("[PASS] ArtworkMediaKind, MediaKindFilter, compatibility tags, and unified search")
         print("All FolioVerify checks passed.")
     }
 

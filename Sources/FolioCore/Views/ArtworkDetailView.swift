@@ -593,6 +593,17 @@ public struct ArtworkDetailView: View {
 
             // Summary Pill Bar for immediate glanceability
             HStack(spacing: 6) {
+                Text(artwork.mediaKind.displayName)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        artwork.mediaKind == .manga
+                        ? Color.orange.opacity(0.16)
+                        : Color.secondary.opacity(0.14),
+                        in: Capsule()
+                    )
+
                 Text(artwork.workKind.displayName)
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 8)
@@ -663,6 +674,22 @@ public struct ArtworkDetailView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                Text("種別")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("種別", selection: Binding(
+                    get: { artwork.mediaKind },
+                    set: { store.setMediaKind($0, for: artwork.id) }
+                )) {
+                    ForEach(ArtworkMediaKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Text("作品区分")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -730,7 +757,7 @@ public struct ArtworkDetailView: View {
         ChipTokenEditor(
             title: "タグ",
             placeholder: "タグ名を入力",
-            items: artwork.tags,
+            items: artwork.userVisibleTags,
             suggestions: store.allTags.map(\.name),
             onAdd: { store.addTag($0, to: artwork.id) },
             onRemove: { store.removeTag($0, from: artwork.id) },

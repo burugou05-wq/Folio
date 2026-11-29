@@ -14,6 +14,43 @@ public enum WorkKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum ArtworkMediaKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case illustration
+    case manga
+
+    public static let reservedTagNames: Set<String> = ["イラスト", "漫画"]
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .illustration: return "イラスト"
+        case .manga: return "漫画"
+        }
+    }
+
+    /// Tag stored inside `Artwork.tags` for full Windows/Android sync compatibility.
+    public var tagName: String {
+        displayName
+    }
+}
+
+public enum MediaKindFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case illustration
+    case manga
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "すべて"
+        case .illustration: return "イラスト"
+        case .manga: return "漫画"
+        }
+    }
+}
+
 public struct SourceLink: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var urlString: String
@@ -193,6 +230,22 @@ public struct Artwork: Identifiable, Codable, Hashable, Sendable {
     public var displayArtist: String {
         let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "作者未設定" : trimmed
+    }
+
+    /// Derives media kind from reserved compatibility tags (`"漫画"` -> manga, otherwise illustration).
+    public var mediaKind: ArtworkMediaKind {
+        tags.contains("漫画") ? .manga : .illustration
+    }
+
+    /// Tags excluding reserved media-kind compatibility tags for clean macOS UI display.
+    public var userVisibleTags: [String] {
+        tags.filter { !ArtworkMediaKind.reservedTagNames.contains($0) }
+    }
+
+    public mutating func setMediaKind(_ kind: ArtworkMediaKind) {
+        var filtered = tags.filter { !ArtworkMediaKind.reservedTagNames.contains($0) }
+        filtered.append(kind.tagName)
+        tags = filtered
     }
 }
 

@@ -13,7 +13,7 @@ public struct GalleryGridView: View {
     }
 
     private var contextKey: String {
-        "\(store.selectedFilter)|\(store.searchText)|\(store.searchMode.rawValue)|\(store.sortOrder.rawValue)|\(store.similarityAnchorID?.uuidString ?? "")"
+        "\(store.selectedFilter)|\(store.selectedMediaKindFilter.rawValue)|\(store.searchText)|\(store.sortOrder.rawValue)|\(store.similarityAnchorID?.uuidString ?? "")"
     }
 
     private var columns: [GridItem] {
@@ -136,11 +136,7 @@ public struct GalleryGridView: View {
         ContentUnavailableView {
             Label("一致する作品がありません", systemImage: "magnifyingglass")
         } description: {
-            if store.searchMode == .ai {
-                Text("AI検索のキーワードを変えるか、文字検索に切り替えてお試しください。")
-            } else {
-                Text("検索条件やフィルタを変更してお試しください。")
-            }
+            Text("検索条件や種別（すべて / イラスト / 漫画）・フィルタを変更してお試しください。")
         } actions: {
             if !store.searchText.isEmpty {
                 Button("検索をクリア") {

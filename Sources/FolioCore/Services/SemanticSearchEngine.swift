@@ -48,6 +48,51 @@ public struct SemanticSearchEngine: Sendable {
         }
     }
 
+    /// Unified search combining strict metadata matching (prioritized) and on-device AI/color/tone matching.
+    public func unifiedSearch(
+        query: String,
+        in artworks: [Artwork]
+    ) -> [ArtworkSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return artworks.map { ArtworkSearchResult(artwork: $0, score: 1.0, matchReasons: []) }
+        }
+
+        let textResults = textSearch(query: trimmed, in: artworks)
+        let aiResults = aiSearch(query: trimmed, in: artworks)
+
+        let textByID = Dictionary(uniqueKeysWithValues: textResults.map { ($0.id, $0) })
+        let aiByID = Dictionary(uniqueKeysWithValues: aiResults.map { ($0.id, $0) })
+
+        var seen: Set<UUID> = []
+        var merged: [ArtworkSearchResult] = []
+
+        for textHit in textResults {
+            seen.insert(textHit.id)
+            let aiHit = aiByID[textHit.id]
+            let bonusReasons = (aiHit?.matchReasons ?? []).filter { $0 != "メタデータ一致" && $0 != "意味の近いメタデータ" }
+            var combinedReasons = textHit.matchReasons
+            for reason in bonusReasons where !combinedReasons.contains(reason) {
+                combinedReasons.append(reason)
+            }
+            let combinedScore = 10.0 + textHit.score * 2.0 + (aiHit?.score ?? 0.0) * 0.5
+            merged.append(ArtworkSearchResult(
+                artwork: textHit.artwork,
+                score: combinedScore,
+                matchReasons: combinedReasons
+            ))
+        }
+
+        for aiHit in aiResults where !seen.contains(aiHit.id) {
+            // Avoid weak embedding-only noise when text matches already exist or similarity is borderline
+            if textByID[aiHit.id] == nil {
+                merged.append(aiHit)
+            }
+        }
+
+        return merged.sorted { $0.score > $1.score }
+    }
+
     public func findVisuallySimilar(
         to target: Artwork,
         in artworks: [Artwork],
@@ -194,13 +239,13 @@ public struct SemanticSearchEngine: Sendable {
                     score += 1.6 * weight
                     directHits += 1
                 }
-                for label in visualLabels where label.contains(token.term) || token.term.contains(label) {
+                for label in visualLabels where label == token.term || (token.term.count >= 2 && (label.contains(token.term) || token.term.contains(label))) {
                     score += 1.4 * weight
                     if visualHits.count < 2 && !visualHits.contains(label) {
                         visualHits.append(label)
                     }
                 }
-                for color in colorTags where color.lowercased() == token.term || color.lowercased().contains(token.term) {
+                for color in colorTags where color.lowercased() == token.term || (token.term.count >= 2 && color.lowercased().contains(token.term)) {
                     score += 1.5 * weight
                     if !colorHits.contains(color) {
                         colorHits.append(color)
@@ -214,16 +259,24 @@ public struct SemanticSearchEngine: Sendable {
                 var bestSemantic = 0.0
 
                 if let jaSent = jaSentenceEmbedding,
+                   containsJapanese(query),
+                   containsJapanese(metaText),
                    jaSent.contains(query),
                    jaSent.contains(metaText) {
                     let dist = jaSent.distance(between: query, and: metaText)
                     bestSemantic = max(bestSemantic, max(0.0, 1.0 - dist / 1.5))
                 }
                 if let enSent = enSentenceEmbedding,
-                   enSent.contains(query.lowercased()),
-                   enSent.contains(metaLower) {
-                    let dist = enSent.distance(between: query.lowercased(), and: metaLower)
-                    bestSemantic = max(bestSemantic, max(0.0, 1.0 - dist / 1.5))
+                   let enWord = enWordEmbedding {
+                    let enQueryText = queryTokens.filter { isEnglishVocabularyWord($0, embedding: enWord) }.joined(separator: " ")
+                    let enMetaText = docTokens.filter { isEnglishVocabularyWord($0, embedding: enWord) }.joined(separator: " ")
+                    if !enQueryText.isEmpty,
+                       !enMetaText.isEmpty,
+                       enSent.contains(enQueryText),
+                       enSent.contains(enMetaText) {
+                        let dist = enSent.distance(between: enQueryText, and: enMetaText)
+                        bestSemantic = max(bestSemantic, max(0.0, 1.0 - dist / 1.5))
+                    }
                 }
 
                 // Word-level pairwise embedding similarity for short queries / tags
@@ -244,7 +297,7 @@ public struct SemanticSearchEngine: Sendable {
                     }
                 }
 
-                if bestSemantic > 0.25 {
+                if bestSemantic > 0.42 {
                     score += bestSemantic * 2.2
                     if directHits == 0 {
                         reasons.append("意味の近いメタデータ")
@@ -291,6 +344,14 @@ public struct SemanticSearchEngine: Sendable {
         return results.sorted { $0.score > $1.score }
     }
 
+    private func containsJapanese(_ text: String) -> Bool {
+        text.range(of: #"[\p{Hiragana}\p{Katakana}\p{Han}]"#, options: .regularExpression) != nil
+    }
+
+    private func isEnglishVocabularyWord(_ token: String, embedding: NLEmbedding) -> Bool {
+        token.count >= 2 && token.allSatisfy(\.isASCII) && embedding.contains(token)
+    }
+
     private func tokenize(_ text: String) -> [String] {
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = text
@@ -323,10 +384,16 @@ public struct SemanticSearchEngine: Sendable {
         }
 
         // Concept bridge expansion (Japanese <-> English Vision labels + colors)
+        // Avoid substring matching on short (1-2 char) terms so proper nouns like "海野" don't trigger "海".
         for entry in Self.conceptBridge {
-            let matchedJa = entry.ja.contains { lowerQuery.contains($0.lowercased()) || tokens.contains($0.lowercased()) }
-            let matchedEn = entry.en.contains { lowerQuery.contains($0.lowercased()) || tokens.contains($0.lowercased()) }
-            if matchedJa || matchedEn {
+            let matchesEntry: (String) -> Bool = { raw in
+                let key = raw.lowercased()
+                if tokens.contains(key) || lowerQuery == key {
+                    return true
+                }
+                return key.count >= 3 && lowerQuery.contains(key)
+            }
+            if entry.ja.contains(where: matchesEntry) || entry.en.contains(where: matchesEntry) {
                 for term in entry.ja + entry.en {
                     let key = term.lowercased()
                     weights[key] = max(weights[key] ?? 0, 0.72)
@@ -343,7 +410,7 @@ public struct SemanticSearchEngine: Sendable {
         for token in tokens {
             for embedding in embeddings where embedding.contains(token) {
                 let neighbors = embedding.neighbors(for: token, maximumCount: 4, distanceType: .cosine)
-                for (neighbor, distance) in neighbors where distance < 0.85 {
+                for (neighbor, distance) in neighbors where distance < 0.72 {
                     let key = neighbor.lowercased()
                     let w = max(0.35, 0.85 - distance)
                     weights[key] = max(weights[key] ?? 0, w)

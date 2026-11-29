@@ -10,6 +10,8 @@ public struct ImportArtworkSheet: View {
     @State private var title = ""
     @State private var artist = ""
     @State private var isArtistQueryActive = false
+    @State private var mediaKind: ArtworkMediaKind = .illustration
+    @State private var userEditedMediaKind = false
     @State private var workKind: WorkKind = .original
     @State private var sourceSeries = ""
     @State private var isSeriesQueryActive = false
@@ -40,6 +42,11 @@ public struct ImportArtworkSheet: View {
                             Text("1枚ずつ別の作品として登録").tag(false)
                         }
                         .pickerStyle(.radioGroup)
+                        .onChange(of: importAsSingleArtwork) { _, isSingle in
+                            if !userEditedMediaKind {
+                                mediaKind = store.pendingImportMediaKind ?? (isSingle && urls.count > 1 ? .manga : .illustration)
+                            }
+                        }
                     }
                 }
 
@@ -61,6 +68,19 @@ public struct ImportArtworkSheet: View {
                         artist = selected
                         isArtistQueryActive = false
                     }
+
+                    Picker("種別", selection: Binding(
+                        get: { mediaKind },
+                        set: { newValue in
+                            mediaKind = newValue
+                            userEditedMediaKind = true
+                        }
+                    )) {
+                        ForEach(ArtworkMediaKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
 
                     Picker("区分", selection: $workKind) {
                         ForEach(WorkKind.allCases) { kind in
@@ -107,7 +127,15 @@ public struct ImportArtworkSheet: View {
                         items: tags,
                         suggestions: store.allTags.map(\.name),
                         onAdd: { item in
-                            if !tags.contains(item) { tags.append(item) }
+                            if item == ArtworkMediaKind.manga.rawValue {
+                                mediaKind = .manga
+                                userEditedMediaKind = true
+                            } else if item == ArtworkMediaKind.illustration.rawValue {
+                                mediaKind = .illustration
+                                userEditedMediaKind = true
+                            } else if !tags.contains(item) {
+                                tags.append(item)
+                            }
                         },
                         onRemove: { item in
                             tags.removeAll { $0 == item }
@@ -160,7 +188,10 @@ public struct ImportArtworkSheet: View {
                 isArtistQueryActive = false
             }
             if tags.isEmpty && !store.pendingImportTags.isEmpty {
-                tags = store.pendingImportTags
+                tags = store.pendingImportTags.filter { !ArtworkMediaKind.reservedTagNames.contains($0) }
+            }
+            if !userEditedMediaKind {
+                mediaKind = store.pendingImportMediaKind ?? (importAsSingleArtwork && urls.count > 1 ? .manga : .illustration)
             }
             if workKind == .original, let suggestedKind = store.pendingImportWorkKind {
                 workKind = suggestedKind
@@ -282,6 +313,7 @@ public struct ImportArtworkSheet: View {
                     title: title,
                     artist: artist,
                     workKind: workKind,
+                    mediaKind: mediaKind,
                     sourceSeries: sourceSeries,
                     characters: characters,
                     tags: tags,
@@ -294,6 +326,7 @@ public struct ImportArtworkSheet: View {
                     imageURLs: urls,
                     artist: artist,
                     workKind: workKind,
+                    mediaKind: mediaKind,
                     sourceSeries: sourceSeries,
                     characters: characters,
                     tags: tags,

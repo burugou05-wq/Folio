@@ -137,16 +137,21 @@ public struct HelpSheet: View {
             )
 
         case .search:
-            sectionTitle("文字検索とオンデバイス AI 検索")
+            sectionTitle("統合検索（文字 + オンデバイス AI）と種別フィルタ")
             helpCard(
-                icon: "textformat.abc",
-                title: "文字検索（スペース区切り AND 検索）",
-                description: "タイトル・作者・元作品・キャラクター・タグ・出典リンク・メモを対象に検索します。スペースで区切るとすべての語を含む作品を絞り込みます。"
+                icon: "magnifyingglass",
+                title: "文字検索と AI 検索の統合",
+                description: "検索バーに入力するだけで、タイトル・作者・元作品・キャラクター・タグ・メモの文字列一致（スペース区切り AND）と、Apple Vision / NaturalLanguage による意味・色合い・雰囲気検索を自動で組み合わせて表示します。"
             )
             helpCard(
                 icon: "sparkles",
                 title: "オフライン AI 検索のコツ",
                 description: "Mac 内の Apple Vision / NaturalLanguage と色調プロファイルを組み合わせ、完全オフラインで検索します。\n・色や雰囲気の例: 「夜空」「青い」「パステル」「淡い」「透明感」「暗い」「モノクロ」「夕焼け」\n・被写体の例: 「猫」「花」「海」「森」「女の子」「ファンタジー」"
+            )
+            helpCard(
+                icon: "photo.on.rectangle.angled",
+                title: "イラスト / 漫画の切り替え",
+                description: "ツールバー中央の「すべて / イラスト / 漫画」で表示対象を切り替えられます。複数枚の画像や pixiv 漫画を取り込むと自動で「漫画」にプリセットされ、追加時や詳細インスペクタからいつでも変更できます。"
             )
             helpCard(
                 icon: "square.on.square",
@@ -159,7 +164,7 @@ public struct HelpSheet: View {
             helpCard(
                 icon: "externaldrive.badge.icloud",
                 title: "Mac・Android・Windows 間の双方向同期",
-                description: "マイドライブの「Folio」フォルダを使い、作品画像・メタデータ・削除履歴（Tombstone）を端末間で双方向同期します（同期ボタンまたは ⌘⇧S）。ローカルの AI 解析キャッシュや pixiv ログイン情報は同期対象外です。"
+                description: "マイドライブの「Folio」フォルダを使い、作品画像・メタデータ・削除履歴（Tombstone）を端末間で双方向同期します（同期ボタンまたは ⌘⇧S）。「イラスト / 漫画」の種別も互換タグ（イラスト / 漫画）として同期されるため、Android・Windows 版でもそのまま保持されます。ローカルの AI 解析キャッシュや pixiv ログイン情報は同期対象外です。"
             )
             helpCard(
                 icon: "person.badge.key",

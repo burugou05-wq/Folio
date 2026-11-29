@@ -47,9 +47,7 @@ public struct MainContentView: View {
                 .searchable(
                     text: $store.searchText,
                     placement: .toolbar,
-                    prompt: store.searchMode == .ai
-                        ? "AI検索（例: 夜空、青い髪、猫、モノクロ、落ち着き）"
-                        : "タイトル・作者・元作品・タグ・URLで検索"
+                    prompt: "作品・作者・タグ・色や雰囲気（例: 夜空、パステル）で検索"
                 )
                 .toolbar {
                     toolbarContent
@@ -168,14 +166,14 @@ public struct MainContentView: View {
 
         ToolbarItemGroup(placement: .automatic) {
             if store.selectedArtwork == nil {
-                Picker("検索モード", selection: $store.searchMode) {
-                    ForEach(SearchMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                Picker("種別", selection: $store.selectedMediaKindFilter) {
+                    ForEach(MediaKindFilter.allCases) { kind in
+                        Text(kind.title).tag(kind)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 156)
-                .help("通常の文字検索と軽量AI検索を切り替えます")
+                .frame(width: 176)
+                .help("すべて・イラスト・漫画で表示を絞り込みます")
 
                 Menu {
                     Picker("並び順", selection: $store.sortOrder) {

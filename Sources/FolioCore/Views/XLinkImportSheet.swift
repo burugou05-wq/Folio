@@ -218,6 +218,7 @@ public struct XLinkImportSheet: View {
                                 title: result.suggestedTitle,
                                 artist: result.suggestedArtist,
                                 workKind: result.suggestedWorkKind ?? .original,
+                                mediaKind: result.suggestedMediaKind ?? (result.imageURLs.count > 1 ? .manga : .illustration),
                                 sourceSeries: "",
                                 tags: result.suggestedTags,
                                 sourceLinks: links,

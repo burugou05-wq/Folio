@@ -4,6 +4,7 @@ import Observation
 
 public struct NavigationSnapshot: Equatable, Sendable {
     public var selectedFilter: SidebarFilter
+    public var selectedMediaKindFilter: MediaKindFilter
     public var selectedArtworkID: UUID?
     public var similarityAnchorID: UUID?
     public var searchText: String
@@ -15,6 +16,7 @@ public struct NavigationSnapshot: Equatable, Sendable {
 public final class LibraryStore {
     public private(set) var artworks: [Artwork] = []
     public var selectedFilter: SidebarFilter = .all
+    public var selectedMediaKindFilter: MediaKindFilter = .all
     public var searchText: String = ""
     public var searchMode: SearchMode = .text
     public var sortOrder: SortOrder = .newest
@@ -31,6 +33,7 @@ public final class LibraryStore {
     public var pendingImportTitle: String = ""
     public var pendingImportArtist: String = ""
     public var pendingImportWorkKind: WorkKind?
+    public var pendingImportMediaKind: ArtworkMediaKind?
     public var pendingImportTags: [String] = []
     public var pendingImportSourceURL: String = ""
     public var pendingImportSourceLabel: String = ""
@@ -259,7 +262,7 @@ public final class LibraryStore {
     // MARK: - Derived Collections
 
     public var allTags: [(name: String, count: Int)] {
-        countedStrings(from: artworks.map(\.tags))
+        countedStrings(from: artworks.map(\.userVisibleTags))
     }
 
     public var allCharacters: [(name: String, count: Int)] {
@@ -318,15 +321,17 @@ public final class LibraryStore {
         if let anchorID = similarityAnchorID,
            let anchor = artworks.first(where: { $0.id == anchorID }) {
             let similar = searchEngine.findVisuallySimilar(to: anchor, in: artworks)
+                .filter { matchesMediaKind($0.artwork) }
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 return similar
             }
-            let matchingIDs = Set(searchEngine.search(query: trimmed, in: similar.map(\.artwork), mode: searchMode).map(\.id))
+            let matchingIDs = Set(searchEngine.unifiedSearch(query: trimmed, in: similar.map(\.artwork)).map(\.id))
             return similar.filter { matchingIDs.contains($0.id) }
         }
 
         let base = artworks.filter { artwork in
+            guard matchesMediaKind(artwork) else { return false }
             switch selectedFilter {
             case .all:
                 return true
@@ -351,11 +356,22 @@ public final class LibraryStore {
 
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedQuery.isEmpty {
-            return searchEngine.search(query: trimmedQuery, in: base, mode: searchMode)
+            return searchEngine.unifiedSearch(query: trimmedQuery, in: base)
         }
 
         let sorted = sortArtworks(base)
         return sorted.map { ArtworkSearchResult(artwork: $0, score: 1.0, matchReasons: []) }
+    }
+
+    private func matchesMediaKind(_ artwork: Artwork) -> Bool {
+        switch selectedMediaKindFilter {
+        case .all:
+            return true
+        case .illustration:
+            return artwork.mediaKind == .illustration
+        case .manga:
+            return artwork.mediaKind == .manga
+        }
     }
 
     public var similarityAnchorArtwork: Artwork? {
@@ -391,6 +407,7 @@ public final class LibraryStore {
         title: String,
         artist: String,
         workKind: WorkKind,
+        mediaKind: ArtworkMediaKind = .illustration,
         sourceSeries: String,
         characters: [String] = [],
         tags: [String],
@@ -409,14 +426,14 @@ public final class LibraryStore {
         let fallbackTitle = validURLs.first?.deletingPathExtension().lastPathComponent ?? "無題"
 
         let now = Date()
-        let artwork = Artwork(
+        var artwork = Artwork(
             id: artworkID,
             title: cleanedTitle.isEmpty ? fallbackTitle : cleanedTitle,
             artist: artist.trimmingCharacters(in: .whitespacesAndNewlines),
             workKind: workKind,
             sourceSeries: workKind == .derivative ? sourceSeries.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             characters: normalizeStringList(characters),
-            tags: normalizeStringList(tags),
+            tags: normalizeStringList(tags.filter { !ArtworkMediaKind.reservedTagNames.contains($0) }),
             sourceLinks: sourceLinks.filter { !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
             pages: pages,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -424,6 +441,7 @@ public final class LibraryStore {
             createdAt: now,
             updatedAt: now
         )
+        artwork.setMediaKind(mediaKind)
 
         artworks.insert(artwork, at: 0)
         save()
@@ -435,6 +453,7 @@ public final class LibraryStore {
         imageURLs: [URL],
         artist: String,
         workKind: WorkKind,
+        mediaKind: ArtworkMediaKind = .illustration,
         sourceSeries: String,
         characters: [String] = [],
         tags: [String],
@@ -448,6 +467,7 @@ public final class LibraryStore {
                 title: title,
                 artist: artist,
                 workKind: workKind,
+                mediaKind: mediaKind,
                 sourceSeries: sourceSeries,
                 characters: characters,
                 tags: tags,
@@ -456,6 +476,13 @@ public final class LibraryStore {
             created.append(item)
         }
         return created
+    }
+
+    public func setMediaKind(_ mediaKind: ArtworkMediaKind, for artworkID: UUID) {
+        guard let index = artworks.firstIndex(where: { $0.id == artworkID }) else { return }
+        artworks[index].setMediaKind(mediaKind)
+        artworks[index].updatedAt = Date()
+        save()
     }
 
     public func updateArtwork(_ updated: Artwork) {
@@ -479,7 +506,16 @@ public final class LibraryStore {
     }
 
     public func addTag(_ tag: String, to artworkID: UUID) {
-        appendString(tag, to: artworkID, keyPath: \.tags)
+        let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned == ArtworkMediaKind.manga.tagName {
+            setMediaKind(.manga, for: artworkID)
+            return
+        }
+        if cleaned == ArtworkMediaKind.illustration.tagName {
+            setMediaKind(.illustration, for: artworkID)
+            return
+        }
+        appendString(cleaned, to: artworkID, keyPath: \.tags)
     }
 
     public func removeTag(_ tag: String, from artworkID: UUID) {
@@ -636,6 +672,7 @@ public final class LibraryStore {
         pendingImportTitle = downloadResult.suggestedTitle
         pendingImportArtist = downloadResult.suggestedArtist
         pendingImportWorkKind = downloadResult.suggestedWorkKind
+        pendingImportMediaKind = downloadResult.suggestedMediaKind
         pendingImportTags = downloadResult.suggestedTags
         pendingImportSourceURL = downloadResult.sourceLink?.urlString ?? ""
         pendingImportSourceLabel = downloadResult.sourceLink?.label ?? ""
@@ -692,6 +729,7 @@ public final class LibraryStore {
     private var currentSnapshot: NavigationSnapshot {
         NavigationSnapshot(
             selectedFilter: selectedFilter,
+            selectedMediaKindFilter: selectedMediaKindFilter,
             selectedArtworkID: selectedArtworkID,
             similarityAnchorID: similarityAnchorID,
             searchText: searchText,
@@ -715,6 +753,7 @@ public final class LibraryStore {
 
     private func applySnapshot(_ snapshot: NavigationSnapshot) {
         selectedFilter = snapshot.selectedFilter
+        selectedMediaKindFilter = snapshot.selectedMediaKindFilter
         selectedArtworkID = snapshot.selectedArtworkID
         similarityAnchorID = snapshot.similarityAnchorID
         searchText = snapshot.searchText
@@ -743,6 +782,7 @@ public final class LibraryStore {
         pendingImportTitle = ""
         pendingImportArtist = ""
         pendingImportWorkKind = nil
+        pendingImportMediaKind = nil
         pendingImportTags = []
         pendingImportSourceURL = ""
         pendingImportSourceLabel = ""

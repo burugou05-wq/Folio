@@ -14,6 +14,7 @@ public struct XDownloadResult: Sendable {
     public let suggestedTitle: String
     public let suggestedArtist: String
     public let suggestedWorkKind: WorkKind?
+    public let suggestedMediaKind: ArtworkMediaKind?
     public let suggestedTags: [String]
     public let sourceLink: SourceLink?
     public let note: String
@@ -24,6 +25,7 @@ public struct XDownloadResult: Sendable {
         suggestedTitle: String,
         suggestedArtist: String,
         suggestedWorkKind: WorkKind? = nil,
+        suggestedMediaKind: ArtworkMediaKind? = nil,
         suggestedTags: [String] = [],
         sourceLink: SourceLink?,
         note: String,
@@ -33,6 +35,7 @@ public struct XDownloadResult: Sendable {
         self.suggestedTitle = suggestedTitle
         self.suggestedArtist = suggestedArtist
         self.suggestedWorkKind = suggestedWorkKind
+        self.suggestedMediaKind = suggestedMediaKind
         self.suggestedTags = suggestedTags
         self.sourceLink = sourceLink
         self.note = note
@@ -264,6 +267,7 @@ public struct XMediaDownloader: Sendable {
                     suggestedTitle: pixivData.suggestedTitle,
                     suggestedArtist: pixivData.artist,
                     suggestedWorkKind: pixivData.suggestedWorkKind,
+                    suggestedMediaKind: pixivData.suggestedMediaKind,
                     suggestedTags: pixivData.suggestedTags,
                     sourceLink: SourceLink(urlString: pixivData.canonicalURL, label: "pixiv"),
                     note: pixivData.note,
@@ -295,6 +299,7 @@ public struct XMediaDownloader: Sendable {
                     imageURLs: downloadedFiles,
                     suggestedTitle: postData.suggestedTitle,
                     suggestedArtist: postData.artist,
+                    suggestedMediaKind: downloadedFiles.count > 1 ? .manga : .illustration,
                     sourceLink: SourceLink(urlString: postData.canonicalURL, label: "X"),
                     note: postData.note,
                     stagingDirectory: stagingDir
@@ -324,6 +329,7 @@ public struct XMediaDownloader: Sendable {
                     imageURLs: downloadedFiles,
                     suggestedTitle: downloadedFiles.first?.deletingPathExtension().lastPathComponent ?? "pixiv画像",
                     suggestedArtist: "",
+                    suggestedMediaKind: downloadedFiles.count > 1 ? .manga : .illustration,
                     sourceLink: SourceLink(urlString: pixivDirectURLs[0].absoluteString, label: "pixiv"),
                     note: "",
                     stagingDirectory: stagingDir
@@ -353,6 +359,7 @@ public struct XMediaDownloader: Sendable {
                 imageURLs: downloadedFiles,
                 suggestedTitle: downloadedFiles.first?.deletingPathExtension().lastPathComponent ?? "X画像",
                 suggestedArtist: "",
+                suggestedMediaKind: downloadedFiles.count > 1 ? .manga : .illustration,
                 sourceLink: SourceLink(urlString: directURLs[0].absoluteString, label: "X"),
                 note: "",
                 stagingDirectory: stagingDir
@@ -513,6 +520,7 @@ public struct XMediaDownloader: Sendable {
         public let artist: String
         public let suggestedTitle: String
         public let suggestedWorkKind: WorkKind?
+        public let suggestedMediaKind: ArtworkMediaKind
         public let suggestedTags: [String]
         public let canonicalURL: String
         public let note: String
@@ -584,6 +592,7 @@ public struct XMediaDownloader: Sendable {
                     artist: parsed.artist,
                     suggestedTitle: parsed.suggestedTitle,
                     suggestedWorkKind: parsed.suggestedWorkKind,
+                    suggestedMediaKind: parsed.suggestedMediaKind,
                     suggestedTags: parsed.suggestedTags,
                     canonicalURL: parsed.canonicalURL,
                     note: parsed.note,
@@ -615,6 +624,7 @@ public struct XMediaDownloader: Sendable {
             return nil
         }
 
+        let illustType = body["illustType"] as? Int ?? 0
         let rawTitle = (body["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let userName = (body["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawDescription = (body["description"] as? String) ?? ""
@@ -644,9 +654,16 @@ public struct XMediaDownloader: Sendable {
         }
 
         let isOriginal = rawTags.contains { $0 == "オリジナル" || $0.lowercased() == "original" }
+        let isManga = illustType == 1
+            || pageCount > 1
+            || rawTags.contains { $0 == "漫画" || $0 == "マンガ" || $0.lowercased() == "manga" }
         let filteredTags = rawTags.filter {
             let lower = $0.lowercased()
-            return $0 != "オリジナル" && lower != "original" && lower != "r-18" && lower != "r-18g"
+            return $0 != "オリジナル"
+                && !ArtworkMediaKind.reservedTagNames.contains($0)
+                && lower != "original"
+                && lower != "r-18"
+                && lower != "r-18g"
         }
 
         let cleanTitle = rawTitle.isEmpty ? "pixiv_\(illustID)" : rawTitle
@@ -657,6 +674,7 @@ public struct XMediaDownloader: Sendable {
             artist: userName,
             suggestedTitle: cleanTitle,
             suggestedWorkKind: isOriginal ? .original : nil,
+            suggestedMediaKind: isManga ? .manga : .illustration,
             suggestedTags: Array(filteredTags.prefix(8)),
             canonicalURL: canonicalURL,
             note: cleanNote,
