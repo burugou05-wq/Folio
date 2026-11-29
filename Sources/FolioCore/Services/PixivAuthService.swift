@@ -43,12 +43,27 @@ public final class PixivAuthService {
 
     public var cookieHeaderValue: String? {
         guard let session else { return nil }
-        let header = session.cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !header.isEmpty {
-            return header
+        let rawHeader = session.cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedHeader = Self.stripEphemeralCloudflareCookies(from: rawHeader)
+        if !cleanedHeader.isEmpty {
+            return cleanedHeader
         }
         let sid = session.phpSessionID.trimmingCharacters(in: .whitespacesAndNewlines)
         return sid.isEmpty ? nil : "PHPSESSID=\(sid)"
+    }
+
+    private static func stripEphemeralCloudflareCookies(from cookieHeader: String) -> String {
+        guard !cookieHeader.isEmpty else { return "" }
+        let ignoredNames: Set<String> = ["__cf_bm", "_cfuvid", "cf_clearance"]
+        return cookieHeader
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { pair in
+                guard let eq = pair.firstIndex(of: "=") else { return false }
+                let name = String(pair[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !name.isEmpty && !ignoredNames.contains(name)
+            }
+            .joined(separator: "; ")
     }
 
     public var displayAccountLabel: String {
@@ -114,9 +129,11 @@ public final class PixivAuthService {
 
     @discardableResult
     public func saveFromHTTPCookies(_ cookies: [HTTPCookie]) async throws -> Bool {
+        let ignoredNames: Set<String> = ["__cf_bm", "_cfuvid", "cf_clearance"]
         let pixivCookies = cookies.filter { cookie in
             let domain = cookie.domain.lowercased()
-            return domain.contains("pixiv.net")
+            let name = cookie.name.lowercased()
+            return domain.contains("pixiv.net") && !ignoredNames.contains(name)
         }
         guard let phpCookie = pixivCookies.first(where: { $0.name == "PHPSESSID" }),
               Self.isAuthenticatedSessionID(phpCookie.value) else {
@@ -165,6 +182,7 @@ public final class PixivAuthService {
         guard let url = URL(string: "https://www.pixiv.net/ajax/user/\(userID)") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
+        request.httpShouldHandleCookies = false
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("https://www.pixiv.net/", forHTTPHeaderField: "Referer")

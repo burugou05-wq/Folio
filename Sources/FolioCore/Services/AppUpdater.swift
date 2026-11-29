@@ -71,7 +71,7 @@ public final class AppUpdater {
         if let currentVersion {
             self.currentVersion = currentVersion
         } else {
-            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.6"
+            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.7"
         }
 
         if UserDefaults.standard.object(forKey: Self.autoCheckDefaultsKey) == nil {

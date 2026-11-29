@@ -442,7 +442,29 @@ struct FolioVerifyMain {
             illustID: "999",
             canonicalURL: "https://www.pixiv.net/artworks/999"
         ))
-        try check(parsedR18.isRestricted, "Expected R-18 pixiv artwork marked restricted")
+        try check(parsedR18.isRestricted, "Expected R-18 pixiv artwork without URLs marked restricted")
+
+        let pixivR18LoggedInJSON = """
+        {
+          "error": false,
+          "body": {
+            "title": "Logged In R-18",
+            "userName": "User",
+            "xRestrict": 1,
+            "pageCount": 1,
+            "urls": {
+              "original": "https://i.pximg.net/img-original/r18_p0.png",
+              "regular": "https://i.pximg.net/img-master/r18_p0.jpg"
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let parsedR18LoggedIn = try XCTOrRequire(XMediaDownloader.parsePixivIllustJSON(
+            pixivR18LoggedInJSON,
+            illustID: "1000",
+            canonicalURL: "https://www.pixiv.net/artworks/1000"
+        ))
+        try check(!parsedR18LoggedIn.isRestricted && parsedR18LoggedIn.pageURLCandidates.first?.first?.absoluteString == "https://i.pximg.net/img-original/r18_p0.png", "Expected logged-in R-18 pixiv artwork with URLs allowed")
 
         // Verify SQLite upsert, reload, and stale entry cleanup
         let sqliteStore = SqliteCacheStore(dbPath: root.appendingPathComponent("unit-cache.sqlite").path)

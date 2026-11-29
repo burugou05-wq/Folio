@@ -246,6 +246,9 @@ public struct XLinkImportSheet: View {
                     activeTask = nil
                     if case XDownloadError.pixivRestrictedOrLoginRequired = error {
                         showLoginHintButton = true
+                    } else if case XDownloadError.pixivFetchFailed(let detail) = error,
+                              detail.contains("再ログイン") {
+                        showLoginHintButton = true
                     } else {
                         showLoginHintButton = false
                     }

@@ -46,6 +46,7 @@ public enum XDownloadError: LocalizedError, Sendable {
     case postNotFoundOrRestricted
     case pixivRestrictedOrLoginRequired
     case pixivRestrictedWithAccountSettings
+    case pixivFetchFailed(String)
     case noImagesInPost
     case downloadFailed(String)
 
@@ -61,6 +62,8 @@ public enum XDownloadError: LocalizedError, Sendable {
             return "年齢制限（R-18等）またはログインが必要な pixiv 作品のため、未ログイン状態では画像を取得できません。「pixiv にログイン」してからお試しください。"
         case .pixivRestrictedWithAccountSettings:
             return "この pixiv 作品は現在のアカウント設定（R-18 表示設定が OFF 等）または非公開・削除済みのため取得できません。"
+        case .pixivFetchFailed(let detail):
+            return "pixiv 作品を取得できませんでした（\(detail)）。"
         case .noImagesInPost:
             return "この投稿・作品にはダウンロードできる画像が含まれていませんでした。"
         case .downloadFailed(let detail):
@@ -517,6 +520,14 @@ public struct XMediaDownloader: Sendable {
         public let isRestricted: Bool
     }
 
+    private static let pixivSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        return URLSession(configuration: config)
+    }()
+
     private func fetchPixivArtwork(
         illustID: String,
         canonicalURL: String,
@@ -525,13 +536,31 @@ public struct XMediaDownloader: Sendable {
         guard let illustURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)") else {
             throw XDownloadError.unsupportedURL
         }
-        let data = try await fetchJSONData(
+        let (data, statusCode) = try await fetchPixivData(
             from: illustURL,
             referer: "https://www.pixiv.net/",
             cookieHeader: cookieHeader
         )
+
+        if let errMessage = Self.extractPixivErrorMessage(from: data) {
+            if statusCode == 401 || statusCode == 403 {
+                throw XDownloadError.pixivFetchFailed("HTTP \(statusCode): \(errMessage) — 再ログインをお試しください")
+            }
+            throw XDownloadError.pixivFetchFailed(errMessage)
+        }
+
+        guard (200...299).contains(statusCode) else {
+            if statusCode == 401 || statusCode == 403 {
+                throw XDownloadError.pixivFetchFailed("HTTP \(statusCode) アクセス拒否 — pixiv を一度ログアウトして再ログインをお試しください")
+            }
+            if statusCode == 404 {
+                throw XDownloadError.pixivFetchFailed("作品が見つかりませんでした (404)")
+            }
+            throw XDownloadError.pixivFetchFailed("HTTP \(statusCode)")
+        }
+
         guard let parsed = Self.parsePixivIllustJSON(data, illustID: illustID, canonicalURL: canonicalURL) else {
-            throw XDownloadError.postNotFoundOrRestricted
+            throw XDownloadError.pixivFetchFailed("作品データの解析に失敗しました")
         }
         if parsed.isRestricted {
             if let cookieHeader, !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -542,11 +571,12 @@ public struct XMediaDownloader: Sendable {
 
         if parsed.pageCount > 1,
            let pagesURL = URL(string: "https://www.pixiv.net/ajax/illust/\(illustID)/pages"),
-           let pagesData = try? await fetchJSONData(
+           let (pagesData, pagesStatus) = try? await fetchPixivData(
                from: pagesURL,
                referer: canonicalURL,
                cookieHeader: cookieHeader
-           ) {
+           ),
+           (200...299).contains(pagesStatus) {
             let pageCandidates = Self.parsePixivPagesJSON(pagesData)
             if !pageCandidates.isEmpty {
                 return ResolvedPixivIllust(
@@ -569,6 +599,15 @@ public struct XMediaDownloader: Sendable {
         return parsed
     }
 
+    private static func extractPixivErrorMessage(from data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["error"] as? Bool) == true else {
+            return nil
+        }
+        let msg = (root["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return msg.isEmpty ? "非公開・削除済み、またはアクセス制限されています" : msg
+    }
+
     public static func parsePixivIllustJSON(_ data: Data, illustID: String, canonicalURL: String) -> ResolvedPixivIllust? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (root["error"] as? Bool) != true,
@@ -576,7 +615,6 @@ public struct XMediaDownloader: Sendable {
             return nil
         }
 
-        let xRestrict = body["xRestrict"] as? Int ?? 0
         let rawTitle = (body["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let userName = (body["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawDescription = (body["description"] as? String) ?? ""
@@ -592,7 +630,7 @@ public struct XMediaDownloader: Sendable {
             }
         }
 
-        let isRestricted = xRestrict != 0 || candidateURLs.isEmpty
+        let isRestricted = candidateURLs.isEmpty
 
         var rawTags: [String] = []
         if let tagsContainer = body["tags"] as? [String: Any],
@@ -668,13 +706,33 @@ public struct XMediaDownloader: Sendable {
 
     // MARK: - HTTP Fetch Helpers
 
+    private func fetchPixivData(from url: URL, referer: String, cookieHeader: String?) async throws -> (Data, Int) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.httpShouldHandleCookies = false
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ja,en-US;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue(referer, forHTTPHeaderField: "Referer")
+        if let cookieHeader, !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+
+        let (data, response) = try await Self.pixivSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw XDownloadError.pixivFetchFailed("無効なサーバー応答")
+        }
+        return (data, http.statusCode)
+    }
+
     private func fetchJSONData(from url: URL, referer: String? = nil, cookieHeader: String? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
+        request.httpShouldHandleCookies = false
         if referer != nil {
             request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         } else {
-            request.setValue("Folio/1.1.4", forHTTPHeaderField: "User-Agent")
+            request.setValue("Folio/1.1.7", forHTTPHeaderField: "User-Agent")
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let referer {
@@ -700,14 +758,16 @@ public struct XMediaDownloader: Sendable {
         filePrefix: String = "x_image"
     ) async throws -> URL {
         var lastError: String = "HTTPエラー"
+        let session = referer != nil ? Self.pixivSession : URLSession.shared
 
         for candidate in candidates {
             var request = URLRequest(url: candidate)
             request.timeoutInterval = 25
+            request.httpShouldHandleCookies = false
             request.setValue(
                 referer != nil
                     ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-                    : "Folio/1.1.4",
+                    : "Folio/1.1.7",
                 forHTTPHeaderField: "User-Agent"
             )
             if let referer {
@@ -718,7 +778,7 @@ public struct XMediaDownloader: Sendable {
             }
 
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
                     lastError = "HTTPステータス異常"
                     continue
