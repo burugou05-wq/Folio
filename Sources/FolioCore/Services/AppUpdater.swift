@@ -71,7 +71,7 @@ public final class AppUpdater {
         if let currentVersion {
             self.currentVersion = currentVersion
         } else {
-            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.5"
+            self.currentVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.6"
         }
 
         if UserDefaults.standard.object(forKey: Self.autoCheckDefaultsKey) == nil {
@@ -175,59 +175,22 @@ public final class AppUpdater {
             try? FileManager.default.removeItem(at: tempDMGURL)
 
             var request = URLRequest(url: dmgURL)
-            request.timeoutInterval = 180
+            request.timeoutInterval = 120
             request.setValue("Folio/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-            let (bytesStream, response) = try await URLSession.shared.bytes(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                throw NSError(
-                    domain: "AppUpdater",
-                    code: 3,
-                    userInfo: [NSLocalizedDescriptionKey: "DMG のダウンロードに失敗しました。"]
-                )
-            }
-
-            let totalBytes = response.expectedContentLength > 0
-                ? response.expectedContentLength
-                : (release.dmgSizeBytes ?? -1)
-
-            FileManager.default.createFile(atPath: tempDMGURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: tempDMGURL)
-            var downloadedBytes: Int64 = 0
-            var buffer = Data()
-            buffer.reserveCapacity(65536)
-
-            do {
-                for try await byte in bytesStream {
-                    buffer.append(byte)
-                    if buffer.count >= 65536 {
-                        try handle.write(contentsOf: buffer)
-                        downloadedBytes += Int64(buffer.count)
-                        buffer.removeAll(keepingCapacity: true)
-                        if totalBytes > 0 {
-                            downloadProgress = min(max(Double(downloadedBytes) / Double(totalBytes), 0), 1)
-                        }
-                    }
+            let dlHelper = DownloadTaskHelper(fallbackTotalBytes: release.dmgSizeBytes ?? -1) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.downloadProgress = progress
                 }
-                if !buffer.isEmpty {
-                    try handle.write(contentsOf: buffer)
-                    downloadedBytes += Int64(buffer.count)
-                    if totalBytes > 0 {
-                        downloadProgress = min(max(Double(downloadedBytes) / Double(totalBytes), 0), 1)
-                    }
-                }
-                try handle.close()
-            } catch {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: tempDMGURL)
-                throw error
             }
-
+            _ = try await dlHelper.download(request: request, destinationURL: tempDMGURL)
             downloadProgress = 1.0
 
             if let expectedHash, !expectedHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 status = .verifying
-                let actualHash = try Self.computeSHA256Hex(for: tempDMGURL)
+                let actualHash = try await Task.detached(priority: .userInitiated) {
+                    try Self.computeSHA256Hex(for: tempDMGURL)
+                }.value
                 if actualHash.lowercased() != expectedHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
                     try? FileManager.default.removeItem(at: tempDMGURL)
                     throw NSError(
@@ -355,7 +318,7 @@ public final class AppUpdater {
         return nil
     }
 
-    public static func computeSHA256Hex(for fileURL: URL) throws -> String {
+    nonisolated public static func computeSHA256Hex(for fileURL: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
         var hasher = SHA256()
@@ -471,5 +434,97 @@ public final class AppUpdater {
         detach.arguments = ["detach", mountPoint, "-quiet"]
         try? detach.run()
         detach.waitUntilExit()
+    }
+}
+
+private final class DownloadTaskHelper: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let fallbackTotalBytes: Int64
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var lastReportedProgress: Double = -1
+
+    init(fallbackTotalBytes: Int64, onProgress: @escaping @Sendable (Double) -> Void) {
+        self.fallbackTotalBytes = fallbackTotalBytes
+        self.onProgress = onProgress
+    }
+
+    func download(request: URLRequest, destinationURL: URL) async throws -> URL {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let tempLocation = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+            lock.lock()
+            self.continuation = cont
+            lock.unlock()
+            let task = session.downloadTask(with: request)
+            task.resume()
+        }
+
+        try? FileManager.default.removeItem(at: destinationURL)
+        try FileManager.default.moveItem(at: tempLocation, to: destinationURL)
+        return destinationURL
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : fallbackTotalBytes
+        guard total > 0 else { return }
+        let progress = min(max(Double(totalBytesWritten) / Double(total), 0), 1)
+        lock.lock()
+        let shouldReport = (progress - lastReportedProgress) >= 0.01 || progress >= 1.0
+        if shouldReport {
+            lastReportedProgress = progress
+        }
+        lock.unlock()
+        if shouldReport {
+            onProgress(progress)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            finish(with: .failure(NSError(
+                domain: "AppUpdater",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "DMG のダウンロードに失敗しました (HTTP \(http.statusCode))。"]
+            )))
+            return
+        }
+
+        let stagedTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folio-dl-\(UUID().uuidString).dmg")
+        do {
+            try FileManager.default.moveItem(at: location, to: stagedTemp)
+            finish(with: .success(stagedTemp))
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            finish(with: .failure(error))
+        }
+    }
+
+    private func finish(with result: Result<URL, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
     }
 }
